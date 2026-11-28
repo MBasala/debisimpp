@@ -62,6 +62,31 @@ except ImportError:
     gf = None
 
 
+def estimate_init_val(sino_h, sino_l):
+    """
+    ---------------------------------------------------------------------------
+    Estimate initial (PE, Compton) line integrals from sinogram statistics.
+
+    With the normalized PE basis (PE(60)=1.0) and KN(60)≈1.09, both
+    parameters are on the same scale as the sinogram values: the mean of the
+    positive (> 0.01) values of each sinogram is averaged over the two
+    spectra (0.5 for a sinogram without positive values) and split 20 % / 80 %
+    between PE and Compton, floored at 0.01 and 0.05.
+
+    :param sino_h:  high energy sinogram
+    :param sino_l:  low energy sinogram
+    :return: float32 array [init_pe, init_compton]
+    ---------------------------------------------------------------------------
+    """
+    pos_h = sino_h[sino_h > 0.01]
+    pos_l = sino_l[sino_l > 0.01]
+    mean_sino = ((np.mean(pos_h) if pos_h.size else 0.5) +
+                 (np.mean(pos_l) if pos_l.size else 0.5)) / 2
+    auto_c = np.float32(np.maximum(mean_sino * 0.8, 0.05))
+    auto_p = np.float32(np.maximum(mean_sino * 0.2, 0.01))
+    return array([auto_p, auto_c])
+
+
 class CDMDecomposer(DEDecomposer):
     """
     ---------------------------------------------------------------------------
@@ -329,17 +354,9 @@ class CDMDecomposer(DEDecomposer):
 
             # Auto-estimate initial values from sinogram statistics when
             # the user-provided init_val is near zero (default/unset).
-            # With normalized PE basis (PE(60)=1.0) and KN(60)≈1.09,
-            # both parameters are on the same scale as the sinogram values.
             user_init = np.array(self.init_val, dtype=np.float32)
             if np.all(np.abs(user_init) < 0.01):
-                pos_h = sino_h[sino_h > 0.01]
-                pos_l = sino_l[sino_l > 0.01]
-                mean_sino = ((np.mean(pos_h) if pos_h.size else 0.5) +
-                             (np.mean(pos_l) if pos_l.size else 0.5)) / 2
-                auto_c = np.float32(np.maximum(mean_sino * 0.8, 0.05))
-                auto_p = np.float32(np.maximum(mean_sino * 0.2, 0.01))
-                self.init_val = array([auto_p, auto_c])
+                self.init_val = estimate_init_val(sino_h, sino_l)
             # User info
             GFui = concatenate((
                 [scc, scp],

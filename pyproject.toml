@@ -40,6 +40,9 @@ url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
 markers = [
-    "slow: tests that require pre-computed pipeline output (deselect with '-m not slow')",
+    "gpu: needs a CUDA GPU (ASTRA projection and FBP, pygpufit, torch.cuda); skipped automatically without one",
+    "slow: takes more than a few seconds (deselect with '-m not slow')",
 ]

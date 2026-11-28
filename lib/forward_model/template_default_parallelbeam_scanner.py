@@ -17,8 +17,6 @@ __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
 __status__    = "Prototype"
 # ------------------------------------------------------------------------------
 
-from lib import RAMLAK_FILTER_FILE
-
 # ==============================================================================
 # Dictionary for Machine Geometry
 
@@ -47,8 +45,6 @@ recon_params['n_views']         = 720
 recon_params['view_range']      = 180.
 recon_params['slice_thickness'] = 1.0
 recon_params['image_dims']      = (512, 512, 350)
-
-recon_params['ramlak'] = RAMLAK_FILTER_FILE
 
 # ASTRA FBP returns LAC directly; water LAC is computed from the spectra.
 recon_params['img_scale'] = 1.0

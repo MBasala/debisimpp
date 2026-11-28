@@ -5,7 +5,6 @@ scaling, voxelization, mask orientation, and STL loading utilities.
 
 import os
 import numpy as np
-import pytest
 from numpy import array
 
 from lib.bag_generator.baggage_creator_3d import Object3D
@@ -42,30 +41,20 @@ class TestOrientMaskUpright:
         assert result.shape == (10, 5, 5)
         assert np.array_equal(result, mask)
 
-    def test_tallest_on_axis1(self):
-        """Tallest axis on axis 1 should move to axis 0."""
-        mask = np.ones((5, 20, 5), dtype=bool)
-        result = orient_mask_upright(mask)
-        assert result.shape[0] == 20
-        assert result.shape == (20, 5, 5)
-
     def test_tallest_on_axis2(self):
-        """Tallest axis on axis 2 should move to axis 0."""
-        mask = np.ones((3, 3, 15), dtype=bool)
+        """Tallest axis on axis 2 moves to axis 0; the others keep their
+        order."""
+        mask = np.zeros((3, 4, 15), dtype=bool)
+        mask[1, 2, 7] = True
         result = orient_mask_upright(mask)
-        assert result.shape[0] == 15
-
-    def test_preserves_voxel_count(self):
-        """Total True voxels should not change."""
-        mask = np.random.rand(4, 10, 6) > 0.5
-        result = orient_mask_upright(mask)
-        assert result.sum() == mask.sum()
+        assert result.shape == (15, 3, 4)
+        assert result.sum() == 1
+        assert result[7, 1, 2]
 
     def test_cube_is_identity(self):
-        """A cubic mask should return unchanged (axis 0 wins ties)."""
-        mask = np.ones((8, 8, 8), dtype=bool)
-        result = orient_mask_upright(mask)
-        assert result.shape == (8, 8, 8)
+        """A cubic mask is returned unchanged (axis 0 wins ties)."""
+        mask = np.random.default_rng(0).random((8, 8, 8)) > 0.5
+        assert np.array_equal(orient_mask_upright(mask), mask)
 
     def test_preserves_content(self):
         """Specific voxels should be findable after reorientation."""
@@ -124,25 +113,24 @@ class TestDiscoverPool:
 
 class TestCreateEllipsoid:
 
-    def test_sphere_is_roughly_cubic(self):
-        """A sphere (equal semi-axes) should produce a roughly cubic mask."""
+    def test_sphere_is_cubic(self):
+        """A sphere (equal semi-axes) fills a cubic bounding box of about
+        2 * radius + 1 voxels."""
         geom = dict(center=array([0, 0, 0]),
                     axes=array([10, 10, 10]),
                     rot=array([0, 0, 0]))
         obj = _make_object3d('E', geom)
-        assert obj.data.ndim == 3
-        # Dimensions should be approximately equal for a sphere
-        assert abs(obj.dim[0] - obj.dim[1]) <= 2
-        assert abs(obj.dim[1] - obj.dim[2]) <= 2
+        assert obj.data.shape == tuple(obj.dim)
+        assert obj.dim[0] == obj.dim[1] == obj.dim[2]
+        assert abs(obj.dim[0] - 21) <= 1
 
     def test_elongated_ellipsoid(self):
-        """An elongated ellipsoid should have one dominant axis."""
+        """The bounding box follows the semi-axes."""
         geom = dict(center=array([0, 0, 0]),
                     axes=array([5, 5, 20]),
                     rot=array([0, 0, 0]))
         obj = _make_object3d('E', geom)
-        # Third axis should be longest
-        assert obj.dim[2] > obj.dim[0]
+        np.testing.assert_allclose(obj.dim, [11, 11, 41], atol=1)
 
     def test_rotation_preserves_voxel_count(self):
         """Rotation should approximately preserve the number of True voxels."""
@@ -156,24 +144,16 @@ class TestCreateEllipsoid:
         obj_rot = _make_object3d('E', geom_rot)
         count_no_rot = obj_no_rot.data.sum()
         count_rot = obj_rot.data.sum()
-        # Allow 15% tolerance due to nearest-neighbor interpolation
-        assert abs(count_rot - count_no_rot) / count_no_rot < 0.15
+        assert abs(count_rot - count_no_rot) / count_no_rot < 0.01
 
     def test_data_contains_label(self):
-        """Ellipsoid data values should be 0 (empty) or the assigned label."""
+        """Ellipsoid data is the assigned label inside and 0 outside."""
         geom = dict(center=array([0, 0, 0]),
                     axes=array([6, 6, 6]),
                     rot=array([0, 0, 0]))
         obj = _make_object3d('E', geom)
-        unique_vals = set(np.unique(obj.data))
-        assert unique_vals <= {0, 99}  # label=99 from _make_object3d
-
-    def test_data_is_nonempty(self):
-        geom = dict(center=array([0, 0, 0]),
-                    axes=array([5, 5, 5]),
-                    rot=array([0, 0, 0]))
-        obj = _make_object3d('E', geom)
-        assert obj.data.sum() > 0
+        # label=99 from _make_object3d
+        assert set(np.unique(obj.data)) == {0, 99}
 
 
 # ===========================================================================
@@ -188,17 +168,16 @@ class TestCreateCuboid:
                     dim=array([10, 20, 30]),
                     rot=array([0, 0, 0]))
         obj = _make_object3d('B', geom)
-        # Dimensions should be close to (10, 20, 30) + 1 for inclusive range
-        np.testing.assert_allclose(obj.dim, [11, 21, 31], atol=2)
+        # The bounding box is the inclusive range, (10, 20, 30) + 1
+        np.testing.assert_allclose(obj.dim, [11, 21, 31], atol=1)
 
     def test_cube(self):
-        """A cube should produce equal-ish dimensions."""
+        """A cube should produce equal dimensions."""
         geom = dict(center=array([0, 0, 0]),
                     dim=array([15, 15, 15]),
                     rot=array([0, 0, 0]))
         obj = _make_object3d('B', geom)
-        assert abs(obj.dim[0] - obj.dim[1]) <= 1
-        assert abs(obj.dim[1] - obj.dim[2]) <= 1
+        assert obj.dim[0] == obj.dim[1] == obj.dim[2]
 
     def test_90_degree_rotation_swaps_axes(self):
         """Rotating 90 degrees about one axis should swap two dimensions."""
@@ -213,7 +192,7 @@ class TestCreateCuboid:
         # After 90-degree rotation about axes (1,0), dims should permute
         orig_sorted = sorted(obj_orig.dim)
         rot_sorted = sorted(obj_rot.dim)
-        np.testing.assert_allclose(orig_sorted, rot_sorted, atol=2)
+        np.testing.assert_allclose(orig_sorted, rot_sorted, atol=1)
 
     def test_rotation_preserves_voxel_count(self):
         geom_no_rot = dict(center=array([0, 0, 0]),
@@ -235,7 +214,7 @@ class TestCreateCuboid:
                     rot=array([0, 0, 0]))
         obj = _make_object3d('B', geom)
         unique_vals = set(np.unique(obj.data))
-        assert unique_vals <= {0, 99}
+        assert 99 in unique_vals and unique_vals <= {0, 99}
 
 
 # ===========================================================================
@@ -265,12 +244,12 @@ class TestCreateCustomObject:
         assert (obj.data > 0).sum() == mask.sum()
 
     def test_scale_up_increases_voxels(self):
-        """scale > 1.0 should increase total voxel count."""
+        """scale=2.0 multiplies the voxel count by 2**3."""
         mask = np.zeros((10, 10, 10), dtype=bool)
         mask[3:7, 3:7, 3:7] = True
-        obj_s1 = self._make_custom(mask, scale=1.0)
-        obj_s2 = self._make_custom(mask, scale=2.0)
-        assert obj_s2.data.sum() > obj_s1.data.sum()
+        count_s1 = (self._make_custom(mask, scale=1.0).data > 0).sum()
+        count_s2 = (self._make_custom(mask, scale=2.0).data > 0).sum()
+        assert abs(count_s2 - 8 * count_s1) <= 0.05 * 8 * count_s1
 
     def test_scale_down_decreases_voxels(self):
         """scale < 1.0 should decrease total voxel count."""
@@ -289,18 +268,12 @@ class TestCreateCustomObject:
         count1 = obj1.data.sum()
         assert abs(count1 - count0) / count0 < 0.15
 
-    def test_output_is_nonzero(self):
-        """Custom object from a solid mask should produce nonzero data."""
-        mask = np.ones((5, 5, 5), dtype=bool)
-        obj = self._make_custom(mask)
-        assert (obj.data > 0).sum() > 0
-
     def test_empty_mask_produces_fallback(self):
-        """An all-zero mask should produce a small fallback solid."""
+        """An all-zero mask produces a solid 2x2x2 fallback."""
         mask = np.zeros((5, 5, 5), dtype=bool)
         obj = self._make_custom(mask)
-        # Should have at least a 2x2x2 fallback
-        assert obj.data.sum() >= 8
+        assert obj.data.shape == (2, 2, 2)
+        assert np.all(obj.data == 99)
 
 
 # ===========================================================================
@@ -319,15 +292,6 @@ class TestCreateSimObject:
         assert result['material'] == 'Fe'
         assert result['label'] == 42
         assert result['lqd_flag'] == False
-
-    def test_box_dict(self):
-        geom = dict(center=array([0, 0, 0]),
-                    dim=array([10, 10, 10]),
-                    rot=array([0, 0, 0]))
-        result = _slh.create_sim_object(geom=geom, shape='B',
-                                         obj_material='water', label=7)
-        assert result['shape'] == 'B'
-        assert result['material'] == 'water'
 
     def test_liquid_flag(self):
         geom = dict(center=array([0, 0, 0]),
@@ -368,24 +332,6 @@ class TestObject3DMetadata:
                     rot=array([0, 0, 0]))
         obj = _make_object3d('B', geom, pose=array([100, 200, 300]))
         np.testing.assert_array_equal(obj.pose, [100, 200, 300])
-
-    def test_material_stored(self):
-        geom = dict(center=array([0, 0, 0]),
-                    axes=array([5, 5, 5]),
-                    rot=array([0, 0, 0]))
-        obj_dict = _slh.create_sim_object(geom=geom, shape='E',
-                                           obj_material='Cu', label=3)
-        obj = Object3D(obj_dict=obj_dict, obj_pose=array([0, 0, 0]))
-        assert obj.obj_dict['material'] == 'Cu'
-
-    def test_label_stored(self):
-        geom = dict(center=array([0, 0, 0]),
-                    dim=array([5, 5, 5]),
-                    rot=array([0, 0, 0]))
-        obj_dict = _slh.create_sim_object(geom=geom, shape='B',
-                                           obj_material='air', label=77)
-        obj = Object3D(obj_dict=obj_dict, obj_pose=array([0, 0, 0]))
-        assert obj.obj_dict['label'] == 77
 
     def test_shape_type_stored(self):
         geom = dict(center=array([0, 0, 0]),

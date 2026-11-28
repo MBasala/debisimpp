@@ -1622,8 +1622,8 @@ class DEBISimPipeline(object):
             img_scale=rp.get('img_scale', ''),
         )
 
-        # Derive pixel spacing from scanner geometry
-        pixel_sz = mg.get('det_spacing_y', 1.0)
+        # Pixel spacing is the voxel size of the reconstructed image
+        pixel_sz = self.scanner.voxel_size_mm()
         slice_sz = mg.get('det_spacing_x', pixel_sz)
 
         archive = self.archive if self.monolithic_output else None

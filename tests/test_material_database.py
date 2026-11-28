@@ -5,15 +5,8 @@ Reference values: NIST "X-Ray Mass Attenuation Coefficients" (Hubbell and
 Seltzer, NISTIR 5632), Table 2 (densities) and Table 4 (mu/rho).
 """
 
-import os
-import sys
-
 import numpy as np
 import pytest
-
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-
-SPECTRA_DIR = os.path.join(os.path.dirname(__file__), '..', 'include', 'spectra')
 
 # material: (density g/cm^3, mu/rho in cm^2/g at 20, 60 and 100 keV)
 NIST = {
@@ -112,33 +105,20 @@ class TestEffectiveAtomicNumber:
     """The Z_eff recovered from a Compton/PE decomposition and the ground
     truth Z_eff of the database are the same quantity."""
 
-    @staticmethod
-    def _ideal_decomposition(mass_atten):
-        """Compton and PE coefficients that reproduce the detected (energy
-        weighted) attenuation of a thin sample at 160 and 80 kVp."""
-        from lib.misc.ctlib import klein_nishina, photoelectric
-        basis, measured = [], []
-        for fname in ('airport_spectrum_160kV.txt', 'airport_spectrum_80kV.txt'):
-            kev, photons = np.loadtxt(os.path.join(SPECTRA_DIR, fname)).T
-            w = photons * kev / np.sum(photons * kev)
-            basis.append([np.sum(w * klein_nishina(kev)),
-                          np.sum(w * photoelectric(kev))])
-            measured.append(np.sum(w * mass_atten[kev.astype(int) - 10]))
-        compton, pe = np.linalg.solve(np.array(basis), np.array(measured))
-        return pe, compton
-
     @pytest.mark.parametrize('symbol', ['C', 'O', 'Al', 'Ca'])
-    def test_elements_decompose_to_their_atomic_number(self, mu, symbol):
+    def test_elements_decompose_to_their_atomic_number(
+            self, mu, ideal_decomposition, symbol):
         from lib.misc.ctlib import effective_atomic_number
-        pe, compton = self._ideal_decomposition(mu.element[symbol]['mu'])
+        pe, compton = ideal_decomposition(mu.element[symbol]['mu'])
         assert effective_atomic_number(pe, compton) == pytest.approx(
             mu.element[symbol]['z'], rel=0.03)
 
     @pytest.mark.parametrize('name', ['water', 'acrylic', 'pvc', 'bone',
                                       'pyrex', 'salt'])
-    def test_decomposed_zeff_matches_ground_truth(self, mu, name):
+    def test_decomposed_zeff_matches_ground_truth(
+            self, mu, ideal_decomposition, name):
         from lib.misc.ctlib import effective_atomic_number
-        pe, compton = self._ideal_decomposition(mu.material(name, 'mu'))
+        pe, compton = ideal_decomposition(mu.material(name, 'mu'))
         assert effective_atomic_number(pe, compton) == pytest.approx(
             mu.material(name, 'z'), rel=0.015)
 

@@ -29,7 +29,6 @@ MU_TARGETS_DENSITY_FILE     = os.path.join(MU_DIR, 'targets_density.txt')
 MU_XCOM_DBASE_CMD           = os.path.join(XCOM_DIR, 'XCOM', 'a.out')
 
 # scanner metadata, config + specifications
-RAMLAK_FILTER_FILE          = os.path.join(SCANNER_DIR, 'ramlak.mat')
 SPECTRUM_FILE_NAME          = os.path.join(SCANNER_DIR, '%s_%ikV.txt')
 CUSTOM_SHAPES_DIR           = os.path.join(EXAMPLE_DIR, 'custom_shapes')
 PHANTOM_SL_DIR              = os.path.join(EXAMPLE_DIR, 'phantom_shape_lists')

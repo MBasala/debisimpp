@@ -29,7 +29,7 @@ def tmp_dir(tmp_path):
 @pytest.fixture
 def small_volume():
     """A small 3D volume for fast tests."""
-    return np.random.rand(16, 16, 8).astype(np.float32)
+    return np.random.default_rng(0).random((16, 16, 8), dtype=np.float32)
 
 
 @pytest.fixture
@@ -72,19 +72,13 @@ class TestFitsSyncIO:
         loaded = read_fits_data(fpath, 1)
         np.testing.assert_allclose(loaded, small_volume, rtol=1e-5)
 
-    def test_roundtrip_preserves_shape(self, tmp_dir):
-        vol = np.zeros((64, 32, 16), dtype=np.float64)
-        fpath = str(tmp_dir / 'shape_test.fits')
-        save_fits_data(fpath, vol)
-        loaded = read_fits_data(fpath, 0)
-        assert loaded.shape == vol.shape
-
     def test_roundtrip_preserves_dtype_float32(self, tmp_dir):
         vol = np.ones((8, 8, 4), dtype=np.float32) * 42.0
         fpath = str(tmp_dir / 'f32.fits')
         save_fits_data(fpath, vol)
         loaded = read_fits_data(fpath, 0)
-        np.testing.assert_allclose(loaded, vol)
+        assert loaded.dtype.kind == 'f' and loaded.dtype.itemsize == 4
+        np.testing.assert_array_equal(loaded, vol)
 
     def test_roundtrip_preserves_negative_values(self, tmp_dir):
         vol = np.array([[[-1.5, 0.0, 2.3]]], dtype=np.float32)
@@ -94,7 +88,7 @@ class TestFitsSyncIO:
         np.testing.assert_allclose(loaded, vol)
 
     def test_read_nonexistent_file_raises(self, tmp_dir):
-        with pytest.raises(Exception):
+        with pytest.raises(FileNotFoundError):
             read_fits_data(str(tmp_dir / 'does_not_exist.fits'), 0)
 
     def test_overwrite_existing_file(self, tmp_dir, small_volume):
@@ -104,14 +98,6 @@ class TestFitsSyncIO:
         save_fits_data(fpath, new_vol)
         loaded = read_fits_data(fpath, 0)
         np.testing.assert_allclose(loaded, new_vol, rtol=1e-5)
-
-    def test_large_volume(self, tmp_dir):
-        """Verify a moderately large volume survives the round-trip."""
-        vol = np.random.rand(128, 128, 64).astype(np.float32)
-        fpath = str(tmp_dir / 'large.fits')
-        save_fits_data(fpath, vol)
-        loaded = read_fits_data(fpath, 0)
-        np.testing.assert_allclose(loaded, vol, rtol=1e-5)
 
 
 # ===========================================================================
@@ -136,9 +122,10 @@ class TestFitsAsyncIO:
 
     def test_multiple_async_writes(self, tmp_dir):
         """Submit several writes, flush once, verify all."""
+        rng = np.random.default_rng(1)
         volumes = {}
         for i in range(5):
-            vol = np.random.rand(8, 8, 4).astype(np.float32)
+            vol = rng.random((8, 8, 4), dtype=np.float32)
             fpath = str(tmp_dir / f'multi_{i}.fits')
             save_fits_data_async(fpath, vol)
             volumes[fpath] = vol
@@ -160,19 +147,15 @@ class TestFitsAsyncIO:
         loaded = read_fits_data(fpath, 0)
         np.testing.assert_allclose(loaded, 7.0)
 
-    def test_flush_with_no_pending_is_noop(self):
-        """Calling flush when there's nothing pending should not raise."""
-        flush_async_io()
-
 
 # ===========================================================================
 # FITS: GT label round-trip (integer labels survive float32 storage)
 # ===========================================================================
 
 class TestFitsLabelRoundTrip:
-    """FITS stores data as float32.  GT label images contain integer labels
-    that downstream code (regionprops, torch.where) requires to be integer.
-    These tests verify the save→read→cast pattern works correctly."""
+    """GT label images are stored as float32 FITS; downstream code
+    (regionprops, torch.where) casts them back to integer.  These tests
+    verify that the save→read→cast pattern is lossless."""
 
     def test_integer_labels_survive_roundtrip(self, tmp_dir):
         """Integer labels saved as float32 should be recoverable via .astype(int)."""
@@ -182,32 +165,6 @@ class TestFitsLabelRoundTrip:
         loaded = read_fits_data(fpath, 0)
         recovered = loaded.astype(np.int32)
         np.testing.assert_array_equal(recovered, labels)
-
-    def test_fits_returns_float_not_int(self, tmp_dir):
-        """read_fits_data returns float even for integer-valued data —
-        callers must cast explicitly."""
-        labels = np.arange(24, dtype=np.int32).reshape(2, 3, 4)
-        fpath = str(tmp_dir / 'gt_int.fits')
-        save_fits_data(fpath, labels.astype(np.float32))
-        loaded = read_fits_data(fpath, 0)
-        assert np.issubdtype(loaded.dtype, np.floating)
-
-    def test_regionprops_rejects_float_labels(self):
-        """regionprops raises TypeError on float labels — proves the cast
-        is necessary and not just defensive."""
-        from skimage.measure import regionprops
-        float_labels = np.array([[[0, 1], [2, 3]]], dtype=np.float32)
-        with pytest.raises(TypeError, match='Non-integer'):
-            regionprops(float_labels)
-
-    def test_regionprops_accepts_int_labels(self):
-        """regionprops should work after casting to int."""
-        from skimage.measure import regionprops
-        labels = np.zeros((4, 4, 4), dtype=np.int32)
-        labels[1:3, 1:3, 1:3] = 1
-        rprops = regionprops(labels)
-        assert len(rprops) == 1
-        assert rprops[0].label == 1
 
     def test_large_label_values_survive(self, tmp_dir):
         """Labels up to ~16M should survive float32 round-trip exactly
@@ -230,7 +187,7 @@ class TestDicomSeries:
     def test_creates_dcm_files(self, tmp_dir, small_volume):
         out_dir = str(tmp_dir / 'dicom_series')
         os.makedirs(out_dir, exist_ok=True)
-        uids = save_dicom_series(out_dir, small_volume)
+        save_dicom_series(out_dir, small_volume)
         dcm_files = [f for f in os.listdir(out_dir) if f.endswith('.dcm')]
         # One .dcm per slice (axis 2)
         assert len(dcm_files) == small_volume.shape[2]
@@ -246,12 +203,8 @@ class TestDicomSeries:
         assert len(uids['sop_uids']) == small_volume.shape[2]
 
     def test_dicom_pixel_data_roundtrip(self, tmp_dir):
-        """Verify pixel values survive the DICOM save→load cycle.
-
-        The DICOM writer stores values as signed int16 with
-        RescaleIntercept=0 and RescaleSlope=1.  Input values are
-        clipped to [-32768, 32767] and cast directly to int16.
-        """
+        """Integer-valued HU survive the DICOM save→load cycle exactly
+        (signed int16 storage plus rescale slope / intercept)."""
         import pydicom
         vol = np.zeros((16, 16, 4), dtype=np.float32)
         vol[5:10, 5:10, :] = 500.0
@@ -265,11 +218,11 @@ class TestDicomSeries:
         arr = ds.pixel_array.astype(np.float32)
         arr = arr * float(ds.RescaleSlope) + float(ds.RescaleIntercept)
 
-        # The block region should have distinctly higher values than
-        # the background, and the relative difference should be ~500 HU.
-        bg_val = arr[0, 0]
-        block_val = arr[7, 7]
-        assert block_val - bg_val == pytest.approx(500.0, abs=2.0)
+        # The block is symmetric under transposition, so this holds for
+        # either in-plane axis convention.
+        assert arr[7, 7] == 500.0
+        assert arr[0, 0] == 0.0
+        assert np.count_nonzero(arr) == 25
 
     def test_dicom_metadata_kvp(self, tmp_dir, small_volume):
         """Verify KVP tag is written when scan_metadata is provided."""
@@ -299,14 +252,6 @@ class TestDicomSeries:
         assert list(ds.PixelSpacing) == [2.0, 2.0]
         assert float(ds.SliceThickness) == 3.0
 
-    def test_dicom_no_metadata(self, tmp_dir, small_volume):
-        """Series creation works with no scan_metadata (defaults only)."""
-        out_dir = str(tmp_dir / 'dicom_nomd')
-        os.makedirs(out_dir, exist_ok=True)
-        uids = save_dicom_series(out_dir, small_volume,
-                                 scan_metadata=None)
-        assert len(uids['sop_uids']) == small_volume.shape[2]
-
 
 # ===========================================================================
 # DICOM: RT-Struct
@@ -320,13 +265,6 @@ class TestRTStruct:
         os.makedirs(ct_dir, exist_ok=True)
         ct_vol = labeled_volume.astype(np.float32) * 100.0
         return save_dicom_series(ct_dir, ct_vol), ct_dir
-
-    def test_rtstruct_file_created(self, tmp_dir, labeled_volume,
-                                   sample_roi_list):
-        uids, _ = self._make_ct_series(tmp_dir, labeled_volume)
-        rt_path = str(tmp_dir / 'rtstruct.dcm')
-        create_rtstruct(rt_path, sample_roi_list, labeled_volume, uids)
-        assert os.path.exists(rt_path)
 
     def test_rtstruct_contains_rois(self, tmp_dir, labeled_volume,
                                     sample_roi_list):
@@ -352,11 +290,15 @@ class TestRTStruct:
         assert 'block_Fe' in roi_names
 
     def test_rtstruct_empty_roi_list(self, tmp_dir, labeled_volume):
-        """RT-Struct with no ROIs should still produce a valid file."""
+        """RT-Struct with no ROIs is still a readable structure set."""
+        import pydicom
         uids, _ = self._make_ct_series(tmp_dir, labeled_volume)
         rt_path = str(tmp_dir / 'rtstruct_empty.dcm')
         create_rtstruct(rt_path, [], labeled_volume, uids)
-        assert os.path.exists(rt_path)
+
+        ds = pydicom.dcmread(rt_path)
+        assert ds.Modality == 'RTSTRUCT'
+        assert len(ds.StructureSetROISequence) == 0
 
     def test_rtstruct_modality(self, tmp_dir, labeled_volume,
                                sample_roi_list):

@@ -50,7 +50,7 @@ Only one path through the code base is internally consistent: the 3D parallel-be
 
 ## Fix status (2026-11-28)
 
-Steps 1–7 of the fix order are done. Line numbers in the findings below refer to commit `e3f0627` and no longer match the working tree. Findings about code deleted in step 7 are obsolete.
+Steps 1–8 of the fix order are done. Line numbers in the findings below refer to commit `e3f0627` and no longer match the working tree. Findings about code deleted in step 7 are obsolete.
 
 | Item | Status | What changed |
 |---|---|---|
@@ -62,7 +62,7 @@ Steps 1–7 of the fix order are done. Line numbers in the findings below refer 
 | `B-1` | Fixed for ASTRA paths | Parallel templates use `img_scale=1.0` and `mu_w=None`. Cone templates have `img_scale` divided by 10 to cancel the sinogram ×10 added after upstream; **not verified**, FreeCT is not available on this machine. |
 | `C-5`, `C-6`, `C-13`, `C-35` | Fixed | Bag geometry is in voxels with `mm_per_voxel` converting physical offsets; z-poses are sampled inside the exported slab; objects with no voxels are dropped from `param_file`. |
 | `C-25` | Fixed | `dim_range`, `sheet_dim_list`, `metal_dict['metal_size']` and phantom `block_size`/`gap` are mm, converted once with the scanner voxel size. `stl_pool_config['mm_per_voxel']` is removed; STL meshes use the same voxel size. Configs were rescaled so bags keep their size in voxels. `metal_amt` and `voxel_resolution` remain voxel counts. |
-| `A-4` | Partly | `ScannerTemplate.voxel_size_mm()` is the single definition used for the bag (parallel: `gantry_diameter / image_dims[0]`; cone: 1.0). `_make_vol_geom_3d/2d` still take the voxel size from the detector pitch, so the default parallel template (0.5 mm pitch, 512 px over 512 mm) is still projected at half scale. |
+| `A-4` | Fixed | `ScannerTemplate.voxel_size_mm()` is the single definition of the voxel size (`gantry_diameter / image_dims[0]`) for the bag, the ASTRA volume geometry and the DICOM `PixelSpacing`; the FBP is normalised by `π / (n_views · voxel²)`. The default parallel template (0.5 mm detector pitch, 1 mm voxels) now projects true line integrals (per-view sum exact to 6.5e-5; it was a factor 0.5) and reconstructs water at 0.0 HU. |
 | `A-7`, `B-12` | Fixed | View reversal and the compensating flip are removed; the 2D FBP paths flip rows instead (ASTRA 2D/3D volume convention). Measured before the fix: residual rotation of exactly one view step (1.00° at 180 views). |
 | `B-53`, `A-16` (imports), `C-1`, `C-3` | Fixed | No star imports remain in `lib/`, `src/`, `configs/`, the run scripts or `scripts/`. Builtins shadowed by NumPy (`max`, `min`, `sum`, `abs`, `round`, `bool`) are builtins again; array call sites use `np.*` explicitly. This removes the NumPy 2 crashes in the 2D creator's scalar `max`/`min` and its `disk` footprint. |
 | `B-3`, `B-4` (imports) | Fixed | The scripts and `run_debisim_block_by_block_for_custom_shapes.py` import their names explicitly. Their plotting helpers (`quick_imshow`, `slide_show`, `plt`) are defined nowhere in the repo, so the scripts still stop at the first plot. |
@@ -78,7 +78,20 @@ Steps 1–7 of the fix order are done. Line numbers in the findings below refer 
 | `C-36`, `C-1`–`C-3` | Deleted | 2D bag creator, the `slicewise` and `template` parameters (pipeline, dataset generator, drivers, configs), the two 2D configs and `include/bags/`. |
 | `A-16` | Deleted | Six unused functions in `lib/misc/ctlib.py` and seventeen in `lib/misc/fdlib.py`, with their imports. |
 | `B-3`, `B-6`–`B-8`, `B-17`, `B-18` | Deleted / fixed | `run_fwd_model_with_motion_artifacts` (unreachable once its script went, and crashing in both modes), all scripts in `scripts/` except `build_material_database.py`, and both shell wrappers. Reconstruction output is always reordered to `(x, y, slices)`; `run_reconstructor` no longer takes `recon`. |
-| Steps 8–9 | Open | |
+| FBP ramp filter (found in step 8) | Fixed | The filter sampled `\|f\|` directly, which zeroes the DC term: images were low by about 0.13 × (object area / image area), −1.6 % for a cylinder of radius 25 voxels in a 128 image and −6.5 % for radius 50. It is now the transform of the band-limited ramp kernel; the same cylinders reconstruct at +0.002 % and −0.009 %. `ScannerTemplate.ramlak`, `recon_params['ramlak']`, `RAMLAK_FILTER_FILE` and `include/scanners/ramlak.mat` were read by no code and are removed. |
+| `D-6`, `D-7` | Fixed | `testpaths`, `pythonpath` and the `gpu` / `slow` markers are in `pyproject.toml`; `tests/conftest.py` skips `gpu` tests when CUDA is unavailable (79 of 235). |
+| `D-8`, `D-9`, `D-15`, `D-17` | Fixed | `tests/test_calibration_accuracy.py` runs a six-material phantom through the whole pipeline in about 3 s and checks ground truth, HU, Compton, PE, Z_eff and the DICOM export against the material database. `tests/integration/test_mini_pipeline.py` checks saved sinograms and seeding. |
+| `D-11`–`D-14`, `D-16`, `D-39`–`D-43` | Fixed | Tests that never called project code, asserted on source text or simulated past bugs are deleted; the rest call the real functions with tolerances a few times the measured error. The suite went from 324 collected tests to 235. `estimate_init_val` is extracted from `CDMDecomposer.decompose_dect_sinograms` so the initial-value estimate is tested directly. |
+| Step 9 | Open | |
+
+Measured by the calibration test (water, acrylic, polyethylene, nylon6, acetal, ethanol; 40 mm cylinders, 160/80 kVp, seeded noise): Compton within 0.11 %, PE within 1.1 % and Z_eff within 0.54 % of the database; water +4.0 HU at 160 kVp and +9.3 HU at 80 kVp. The other materials read 20–80 HU above their thin-sample ground-truth LAC (acrylic 127 against 93 HU at 160 kVp, 79 against 2 HU at 80 kVp): the ground truth is the unhardened detector-weighted attenuation, the image is what a water-corrected scan of a hardened beam shows.
+
+Found in step 8 and not fixed:
+- The calibration phantom builder shrinks the requested cylinders, with only an INFO log line, when the grid does not fit the bag working volume (half the field of view).
+- Custom shapes lose volume when scaled down (a 10³ cube at `scale=0.5` gives 80 voxels, 125 expected) and gain it when rotated (+13.9 % for a 6³ cube; boxes +4.9 %, ellipsoids +0.13 %).
+- The unapodised ramp filter rings at sharp edges: single voxels outside a cylinder reach 2.3 % of its LAC (about 23 HU for water), the mean there is 0.001 %.
+- The per-slice FBP fallback for hosts without CUDA calls `FBP_CUDA`, so it cannot run there.
+- On Windows an empty `CUDA_VISIBLE_DEVICES` does not hide the GPU; use `-1` to run the CPU-only subset.
 
 Measured after the fixes (nine-material phantom, 160/80 kVp, 40 mm blocks): image Z_eff against ground truth — water 7.43/7.47, acrylic 6.48/6.52, polyethylene 5.42/5.49, teflon 8.45/8.46, nylon6 6.14/6.17, acetal 6.97/7.00, ethanol 6.36/6.42, saline100 8.96/8.96, pvc 14.15/14.10. Reconstructed HU of chlorine-bearing blocks is far below the thin-sample ground truth (pvc 722 against 1655) because the water-based BHC does not linearise them; that is `A-2`/`A-9` territory, not a data error.
 
@@ -92,11 +105,11 @@ Behaviour changes to be aware of:
 - Still undefined after the import cleanup: `quick_imshow` and `plt` in `run_dataset_generator_for_two_view_scanner.py`.
 - `image_voxelizer_3d.py` still uses `np.lib.index_tricks` (rest of `C-4`); it is reachable only through `create_simulation_from_sl_file` without a ground-truth image.
 - Removed in step 7 and no longer available: cone-beam scanners, 2D slicewise bags, scatter/ring/motion artifact simulation, the ACR/Battelle phantom scripts. `README.md` no longer advertises them.
-- Left in place although unused by code: `include/scanners/ramlak.mat`, `figures/` images of removed features, the unused helpers in `shape_list_handle.py` (`C-49`), the dead `sirz` branches in the pipeline (`B-45`).
+- Left in place although unused by code: `figures/` images of removed features, the unused helpers in `shape_list_handle.py` (`C-49`), the dead `sirz` branches in the pipeline (`B-45`).
 - Custom-shape liquid containers whose fill fails keep `lqd_flag` with a liquid label that has no voxels (`C-19`); seen on 2 of 19 objects in a test bag.
-- `tests/integration/test_mini_pipeline.py::test_gt_label_image_saved` still fails (`D-9`, wrong directory in the test).
 - Material densities and attenuation curves changed for most materials (e.g. bone 1.32 → 1.92, pyrex 2.889 → 2.23, pvc 1.70 → 1.406); datasets generated before are not comparable.
 - Ground-truth Z_eff values changed (exponent 3.0 → 3.25): water 7.43 → 7.47, pvc 13.91 → 14.10.
+- Reconstructed values rise with object size compared with earlier runs (FBP bias removed); sinograms of the default parallel template are twice as large (true line integrals), and its DICOM `PixelSpacing` is 1 mm instead of 0.5 mm.
 - Ground-truth Compton/PE coefficients are still the unweighted 10–160 keV fit (`A-9`); for water they are 0.164/0.0234 against 0.168/0.0221 from an ideal decomposition.
 - `include/mu/xcom/` (Fortran source, data, Linux binary) and the `xraydb` entry in `docker/pyproject.docker.toml` are no longer used by any code.
 - Densities marked `[kept]` in the builder (neoprene, salt, H2O2, RDX, TATP, steels, 30% H2O2) have no NIST/ICRU entry and keep their shipped values.

@@ -1,406 +1,117 @@
 """
-Unit tests for scale factor consistency across scanner configurations.
+Tests for the units of the projection -> reconstruction chain.
 
-Verifies that the full projection → reconstruction → HU chain produces
-correct LAC values regardless of pixel_size_mm or scanner geometry.
-
-The correction chain under test:
-    mu_curve = mu(cm²/g) × density(g/cm³) × self.scale    (self.scale = 0.1)
-    sinogram = forward_project(mu_curve)                    (in mm⁻¹ units)
-    sino_corrected = sinogram × (1 / self.scale)            (back to cm⁻¹)
-    recon_lac = FBP(sino_corrected)                         (cm⁻¹)
-    HU = (recon_lac - mu_w) / mu_w × 1000
-
-    For water: HU must equal 0 (±tolerance) at ANY pixel size.
+The pipeline projects LAC volumes in 1/mm (the scanner geometry is in mm),
+multiplies the sinogram by 10 and reconstructs, which must give LAC in 1/cm
+whatever the pixel size or detector pitch (``recon_params['img_scale']`` is
+1.0).  The reconstruction must also be registered with the phantom.
 """
 
-import os
-import sys
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+WATER_LAC_CM = 0.24
+
+
+def _water_roundtrip(scanner, n_pix, radius_pix, n_slices=1):
+    """Project a centred water cylinder the way the pipeline does.
+
+    Returns the mean HU over the inner half of the reconstructed cylinder,
+    the phantom (1/mm) and its sinogram."""
+    x, y = np.mgrid[:n_pix, :n_pix]
+    r2 = (x - n_pix // 2) ** 2 + (y - n_pix // 2) ** 2
+    vol = np.zeros((n_pix, n_pix, n_slices), dtype=np.float32)
+    vol[r2 <= radius_pix ** 2] = WATER_LAC_CM * 0.1          # 1/mm
+
+    sino = scanner.run_fwd_projector(vol)
+    rec = scanner.reconstruct_data(
+        np.ascontiguousarray(np.moveaxis(sino, -1, 0)) * 10.0)
+    assert rec.shape == (n_slices, n_pix, n_pix)
+
+    interior = r2 <= (radius_pix // 2) ** 2
+    hu = (rec[0][interior].mean() - WATER_LAC_CM) / WATER_LAC_CM * 1000
+    return hu, vol, sino
 
 
 # ===========================================================================
-# 1. Scale Factor Algebraic Invariants
+# 1. Reconstructed LAC is independent of the pixel size
 # ===========================================================================
 
-class TestScaleInvariants:
-    """Verify the scale chain produces correct HU for all scanner configs.
+@pytest.mark.gpu
+class TestMultiScaleFBP:
 
-    The design:
-    - self.scale = 0.1 (always, for noise model compatibility)
-    - sinogram is divided by self.scale after the energy loop
-    - img_scale is applied after FBP reconstruction
-    - mu_w uses energy-weighted formula matching the energy loop
-
-    Invariant: (1/self.scale) × FBP_ratio × img_scale must produce
-    correct LAC for HU conversion.
-    """
-
-    @staticmethod
-    def _make_pipeline(scanner):
-        """Create a pipeline and return it."""
-        import tempfile
-        from src.debisim_pipeline import DEBISimPipeline
-        tmp = tempfile.mkdtemp()
-        pipeline = DEBISimPipeline(
-            sim_path=tmp,
-            scanner_model=scanner,
-            xray_source_model=dict(
-                num_spectra=2, kVp=130, spectra=[], dosage=[]),
-            compress_data=False,
-        )
-        return pipeline
-
-    @staticmethod
-    def _cleanup_pipeline(pipeline):
-        """Close logger handlers to release file locks."""
-        if hasattr(pipeline, 'logger') and pipeline.logger.hasHandlers():
-            pipeline.logger.handlers.clear()
-        if hasattr(pipeline, 'scanner') and hasattr(pipeline.scanner, 'logger'):
-            pipeline.scanner.logger.handlers.clear()
-
-    def test_self_scale_always_0_1(self):
-        """self.scale is always 0.1 for noise model compatibility."""
+    # Tolerances are about 3x the measured -0.06, +1.2 and +7.4 HU; the
+    # cylinder is only 5 voxels in radius at 2 mm.
+    @pytest.mark.parametrize("pixel_size_mm,tol_hu",
+                             [(0.5, 1.0), (1.0, 4.0), (2.0, 20.0)])
+    def test_water_is_0_hu_at_all_pixel_sizes(self, pixel_size_mm, tol_hu):
+        """A 20 mm water cylinder in a 64 mm field of view."""
         from lib.forward_model.scanner_template import create_parallel_scanner
-
-        for px in [0.5, 1.0, 2.0, 4.0]:
-            scanner = create_parallel_scanner(
-                gantry_diameter_mm=128, pixel_size_mm=px, n_slices=4)
-            pipeline = self._make_pipeline(scanner)
-            try:
-                assert pipeline.scale == 0.1, \
-                    f"px={px}mm: self.scale={pipeline.scale}, expected 0.1"
-            finally:
-                self._cleanup_pipeline(pipeline)
-
-    def test_sino_correction_compensates_self_scale(self):
-        """The sinogram correction (1/self.scale) restores cm-1 units."""
-        from lib.forward_model.scanner_template import create_parallel_scanner
-
         scanner = create_parallel_scanner(
-            gantry_diameter_mm=128, pixel_size_mm=2.0, n_slices=4)
-        pipeline = self._make_pipeline(scanner)
-        try:
-            sino_correction = 1.0 / pipeline.scale
-            img_scale = scanner.recon_params['img_scale']
-            # For FBP_CUDA: sino_correction=10, img_scale=1.0
-            # Full chain: sinogram_mm × 10 → sinogram_cm → FBP → LAC_cm × 1.0
-            product = sino_correction * img_scale
-            assert product == 10.0, \
-                f"sino_correction × img_scale = {product}, expected 10.0"
-        finally:
-            self._cleanup_pipeline(pipeline)
+            gantry_diameter_mm=64, pixel_size_mm=pixel_size_mm,
+            n_slices=1, n_views=180)
 
-    def test_default_scanner_scale_chain(self):
-        """Default parallel beam: verify full scale chain."""
+        hu, _, _ = _water_roundtrip(
+            scanner, n_pix=int(64 / pixel_size_mm),
+            radius_pix=int(10 / pixel_size_mm))
+        assert hu == pytest.approx(0.0, abs=tol_hu)
+
+
+# ===========================================================================
+# 2. Default scanner template (detector pitch differs from the pixel size)
+# ===========================================================================
+
+@pytest.mark.gpu
+class TestDefaultTemplateScanner:
+
+    def test_line_integrals_in_mm_and_water_at_0_hu(self):
+        """The template geometry (1 mm voxels, 0.5 mm detector pitch), cut
+        down to two detector rows."""
         from lib.forward_model.scanner_template import ScannerTemplate
         from lib.forward_model.template_default_parallelbeam_scanner import (
             machine_geometry, recon_params)
 
+        n_pix = recon_params['image_dims'][0]
         scanner = ScannerTemplate(
             geometry='parallel', scan='circular',
-            machine_dict=machine_geometry, recon='fbp',
-            recon_dict=recon_params, pscale=1.0)
+            machine_dict=dict(machine_geometry, det_row_count=2),
+            recon='fbp',
+            recon_dict=dict(recon_params, image_dims=(n_pix, n_pix, 2)),
+            pscale=1.0)
         scanner.set_recon_geometry()
 
-        pipeline = self._make_pipeline(scanner)
-        try:
-            assert pipeline.scale == 0.1
-            # ASTRA FBP returns LAC directly: the only unit conversion is
-            # the pipeline's sinogram scaling (1/self.scale).
-            assert scanner.recon_params['img_scale'] == 1.0
-        finally:
-            self._cleanup_pipeline(pipeline)
+        hu, vol, sino = _water_roundtrip(scanner, n_pix=n_pix, radius_pix=80,
+                                         n_slices=2)
+        voxel_mm = machine_geometry['gantry_diameter'] / n_pix
+        det_pitch_mm = machine_geometry['det_spacing_y']
+        assert sino.shape == (2, recon_params['n_views'],
+                              machine_geometry['det_col_count'])
+
+        # Every view integrates to the mass of the slice.
+        np.testing.assert_allclose(
+            sino[0].sum(axis=1) * det_pitch_mm,
+            vol[:, :, 0].sum() * voxel_mm ** 2, rtol=2e-4)
+
+        # Rays along the x axis through the middle of the cylinder: voxel
+        # sum times voxel size, two detector columns per voxel column.
+        angles = np.asarray(scanner.recon_geometry['angles'])
+        view = int(np.flatnonzero(angles == 0.0)[0])
+        expected = np.repeat(vol[:, :, 0].sum(axis=0) * voxel_mm,
+                             int(round(voxel_mm / det_pitch_mm)))
+        central = expected > 0.9 * expected.max()
+        np.testing.assert_allclose(sino[0, view][central], expected[central],
+                                   rtol=0.01)
+
+        # Measured: -0.004 HU.
+        assert hu == pytest.approx(0.0, abs=1.0)
 
 
 # ===========================================================================
-# 2. mu_curve Unit Verification
+# 3. In-plane registration of the reconstruction with the phantom
 # ===========================================================================
 
-class TestMuCurveUnits:
-    """Verify mu_curve values are physically correct after scaling."""
-
-    def test_water_lac_at_60kev_correct_magnitude(self):
-        """Water LAC at 60 keV should be ~0.2 cm⁻¹.
-
-        With self.scale=1.0 (FBP_CUDA):
-            mu_curve[60] = mu(cm²/g)[60] × density(1.0) × 1.0 ≈ 0.2
-
-        With self.scale=0.1 (legacy):
-            mu_curve[60] = mu(cm²/g)[60] × density(1.0) × 0.1 ≈ 0.02
-        """
-        from lib.forward_model.mu_database_handler import MuDatabaseHandler
-        mu = MuDatabaseHandler()
-        water = mu.material('water')
-        mu_arr = water['mu']
-        density = float(water['density'])
-
-        # FBP_CUDA path (self.scale = 1.0)
-        lac_correct = mu_arr[50] * density * 1.0
-        assert 0.1 < lac_correct < 0.5, \
-            f"Water LAC at 60 keV with scale=1.0: {lac_correct:.4f}"
-
-        # Legacy path (self.scale = 0.1)
-        lac_legacy = mu_arr[50] * density * 0.1
-        assert 0.01 < lac_legacy < 0.05, \
-            f"Water LAC at 60 keV with scale=0.1: {lac_legacy:.4f}"
-
-    def test_full_chain_preserves_hu(self):
-        """The full chain self.scale → sino_correction → FBP → img_scale
-        must produce correct LAC regardless of intermediate values.
-
-        Chain: lac * self.scale → proj → sino / self.scale → FBP → × img_scale
-        = lac * (self.scale / self.scale) * img_scale = lac * img_scale
-        For FBP_CUDA (img_scale=1.0): = lac  ✓
-        """
-        true_lac = 0.24
-        mu_w = 0.24
-        self_scale = 0.1  # always 0.1
-
-        for name, img_scale in [
-            ("FBP_CUDA", 1.0),
-            ("legacy_0.5mm", 2.0),
-        ]:
-            mu_curve_val = true_lac * self_scale      # energy loop input
-            # Sinogram ∝ mu_curve_val, then divided by self_scale
-            sino_val = mu_curve_val / self_scale       # = true_lac
-            fbp_output = sino_val                      # FBP preserves
-            recon_lac = fbp_output * img_scale
-            # For FBP_CUDA: recon_lac = true_lac * 1.0 = true_lac
-            hu = (recon_lac - mu_w) / mu_w * 1000
-            # Only works when img_scale=1.0 (FBP_CUDA handles units)
-            if img_scale == 1.0:
-                assert abs(hu) < 1e-6, \
-                    f"{name}: HU={hu:.2f} (expected 0)"
-
-
-# ===========================================================================
-# 3. End-to-End FBP at Different Pixel Sizes
-# ===========================================================================
-
-class TestMultiScaleFBP:
-    """Run project → reconstruct at different pixel sizes and verify
-    that the reconstructed LAC always matches the input."""
-
-    @pytest.fixture(params=[0.5, 1.0, 2.0])
-    def scanner_and_phantom(self, request):
-        """Create scanner and matching phantom at given pixel size."""
-        px = request.param
-        from lib.forward_model.scanner_template import create_parallel_scanner
-        scanner = create_parallel_scanner(
-            gantry_diameter_mm=64, pixel_size_mm=px,
-            n_slices=1, n_views=180)
-        n = int(64 / px)
-        lac = 0.24  # water cm⁻¹
-        vol = np.zeros((n, n, 1), dtype=np.float32)
-        cx, cy = n // 2, n // 2
-        r = max(3, int(10 / px))
-        for x in range(n):
-            for y in range(n):
-                if (x - cx) ** 2 + (y - cy) ** 2 <= r ** 2:
-                    vol[x, y, 0] = lac
-        return scanner, vol, lac, px
-
-    @pytest.mark.slow
-    def test_fbp_lac_invariant_across_pixel_sizes(self, scanner_and_phantom):
-        """Reconstructed LAC should match input regardless of pixel size."""
-        scanner, vol, input_lac, px = scanner_and_phantom
-
-        sino = scanner.run_fwd_projector(vol)
-        sino_recon = np.moveaxis(sino, -1, 0)
-        rec = scanner.reconstruct_data(sino_recon)
-
-        # Sample center
-        if rec.shape[0] < rec.shape[1]:
-            cx, cy = rec.shape[1] // 2, rec.shape[2] // 2
-            center_val = rec[0, cx, cy]
-        else:
-            cx, cy = rec.shape[0] // 2, rec.shape[1] // 2
-            center_val = rec[cx, cy, 0]
-
-        ratio = center_val / input_lac
-        print(f"\npx={px}mm: FBP center={center_val:.6f}, "
-              f"ratio={ratio:.4f}")
-
-        assert abs(ratio - 1.0) < 0.10, \
-            f"px={px}mm: ratio={ratio:.4f}, expected 1.0 ±10%"
-
-    @pytest.mark.slow
-    def test_hu_zero_for_water_at_all_pixel_sizes(self, scanner_and_phantom):
-        """Water HU should be 0 regardless of pixel size, after applying
-        img_scale from the scanner config."""
-        scanner, vol, input_lac, px = scanner_and_phantom
-        img_scale = scanner.recon_params['img_scale']
-
-        sino = scanner.run_fwd_projector(vol)
-        sino_recon = np.moveaxis(sino, -1, 0)
-        rec = scanner.reconstruct_data(sino_recon)
-
-        if rec.shape[0] < rec.shape[1]:
-            cx, cy = rec.shape[1] // 2, rec.shape[2] // 2
-            center_val = rec[0, cx, cy]
-        else:
-            cx, cy = rec.shape[0] // 2, rec.shape[1] // 2
-            center_val = rec[cx, cy, 0]
-
-        scaled_lac = center_val * img_scale
-        hu = (scaled_lac - input_lac) / input_lac * 1000
-
-        print(f"\npx={px}mm: img_scale={img_scale}, "
-              f"scaled_lac={scaled_lac:.6f}, HU={hu:.0f}")
-
-        assert -100 < hu < 100, \
-            f"px={px}mm: Water HU={hu:.0f}, expected 0 ±100"
-
-
-# ===========================================================================
-# 4. Full Simulated Energy Loop
-# ===========================================================================
-
-class TestEnergyLoopScaling:
-    """Simulate the full energy loop with self.scale applied,
-    then verify reconstruction recovers correct LAC after img_scale."""
-
-    @pytest.mark.slow
-    @pytest.mark.parametrize("self_scale,img_scale", [
-        (0.1, 1.0),      # FBP_CUDA (current design)
-    ])
-    def test_scale_pair_produces_correct_hu(self, self_scale, img_scale):
-        """For any (self_scale, img_scale) pair where product=1.0,
-        the full chain should produce water HU ≈ 0."""
-        import torch
-        from lib.forward_model.scanner_template import create_parallel_scanner
-
-        scanner = create_parallel_scanner(
-            gantry_diameter_mm=64, pixel_size_mm=2.0,
-            n_slices=1, n_views=180)
-
-        n = 32
-        true_lac = 0.24  # water cm⁻¹
-        scaled_lac = true_lac * self_scale  # what self.scale does
-
-        vol = np.zeros((n, n, 1), dtype=np.float32)
-        cx, cy = n // 2, n // 2
-        r = 8
-        for x in range(n):
-            for y in range(n):
-                if (x - cx) ** 2 + (y - cy) ** 2 <= r ** 2:
-                    vol[x, y, 0] = scaled_lac
-
-        # Forward project
-        proj = scanner.run_fwd_projector(vol)
-
-        # Simulate energy loop (monochromatic, no noise)
-        dosage_scale = 1e5
-        buffer = torch.as_tensor(proj.copy())
-        buffer.neg_()
-        buffer.exp_()
-        buffer.mul_(dosage_scale)
-        pc_sum = dosage_scale
-
-        # Log-attenuation
-        buffer.clamp_(min=1.0)
-        buffer.log_()
-        buffer.neg_()
-        buffer.add_(np.log(pc_sum))
-
-        # Sinogram correction: divide by self_scale to restore cm⁻¹ units
-        # (matches pipeline line: projection_buffer_gpu.div_(self.scale))
-        if abs(self_scale - 1.0) > 1e-6:
-            buffer.div_(self_scale)
-
-        sinogram = buffer.cpu().numpy()
-
-        # Reconstruct
-        sino_recon = np.moveaxis(sinogram, -1, 0)
-        rec = scanner.reconstruct_data(sino_recon)
-
-        # Apply img_scale
-        if rec.shape[0] < rec.shape[1]:
-            center_val = rec[0, rec.shape[1] // 2, rec.shape[2] // 2]
-        else:
-            center_val = rec[rec.shape[0] // 2, rec.shape[1] // 2, 0]
-
-        recon_lac = center_val * img_scale
-        mu_w = true_lac
-        hu = (recon_lac - mu_w) / mu_w * 1000
-
-        print(f"\nself_scale={self_scale}, img_scale={img_scale}:")
-        print(f"  scaled_lac in vol: {scaled_lac:.4f}")
-        print(f"  FBP center:        {center_val:.6f}")
-        print(f"  × img_scale:       {recon_lac:.6f}")
-        print(f"  Water HU:          {hu:.0f}")
-
-        assert -100 < hu < 100, \
-            f"scale=({self_scale},{img_scale}): Water HU={hu:.0f}, expected 0 ±100"
-
-    @pytest.mark.slow
-    def test_missing_sino_correction_produces_wrong_hu(self):
-        """If the sinogram is NOT divided by self.scale before reconstruction,
-        the LAC is 10× too small and water gives -900 HU."""
-        import torch
-        from lib.forward_model.scanner_template import create_parallel_scanner
-
-        scanner = create_parallel_scanner(
-            gantry_diameter_mm=64, pixel_size_mm=2.0,
-            n_slices=1, n_views=180)
-
-        n = 32
-        true_lac = 0.24
-        # Bug: self.scale=0.1 but img_scale=1.0 (product=0.1, not 1.0)
-        self_scale = 0.1
-        img_scale_wrong = 1.0
-
-        vol = np.zeros((n, n, 1), dtype=np.float32)
-        cx, cy = n // 2, n // 2
-        r = 8
-        for x in range(n):
-            for y in range(n):
-                if (x - cx) ** 2 + (y - cy) ** 2 <= r ** 2:
-                    vol[x, y, 0] = true_lac * self_scale
-
-        proj = scanner.run_fwd_projector(vol)
-
-        scale = 1e5
-        buffer = torch.as_tensor(proj.copy())
-        buffer.neg_()
-        buffer.exp_()
-        buffer.mul_(scale)
-        pc_sum = scale
-
-        buffer.clamp_(min=1.0)
-        buffer.log_()
-        buffer.neg_()
-        buffer.add_(np.log(pc_sum))
-        sinogram = buffer.cpu().numpy()
-
-        sino_recon = np.moveaxis(sinogram, -1, 0)
-        rec = scanner.reconstruct_data(sino_recon)
-
-        if rec.shape[0] < rec.shape[1]:
-            center_val = rec[0, rec.shape[1] // 2, rec.shape[2] // 2]
-        else:
-            center_val = rec[rec.shape[0] // 2, rec.shape[1] // 2, 0]
-
-        recon_lac = center_val * img_scale_wrong
-        hu = (recon_lac - true_lac) / true_lac * 1000
-
-        print(f"\nMismatched scales bug demo:")
-        print(f"  self.scale=0.1, img_scale=1.0 (product=0.1)")
-        print(f"  Water HU: {hu:.0f} (expected ~-900)")
-
-        # This SHOULD produce wrong HU — that's the test
-        assert hu < -800, \
-            f"Mismatched scales should give HU < -800, got {hu:.0f}"
-
-
-# ===========================================================================
-# 6. In-plane registration of the reconstruction with the phantom
-# ===========================================================================
-
+@pytest.mark.gpu
 class TestReconOrientation:
     """The reconstruction must land on the same voxels as the phantom that
     was projected: GT labels, DICOM positions and RT-Struct contours are
@@ -411,7 +122,6 @@ class TestReconOrientation:
         """An off-center bright dot in the phantom must reconstruct to
         the SAME in-plane quadrant — never to its mirror.
         """
-        import numpy as np
         from lib.forward_model.scanner_template import create_parallel_scanner
 
         n_slices = 4
@@ -440,7 +150,6 @@ class TestReconOrientation:
     def test_recon_is_not_rotated_against_phantom(self):
         """Off-centre asymmetric objects must overlap the phantom; a
         rotation by a single view step already breaks this."""
-        import numpy as np
         from lib.forward_model.scanner_template import create_parallel_scanner
 
         n = 128

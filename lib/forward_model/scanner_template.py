@@ -221,60 +221,26 @@ class ScannerTemplate(object):
                                                 self.machine_geometry['det_col_count'],
                                                 self.recon_geometry['angles']
                                                 )
-
-        # Generate Ram-Lak (ramp) filter sized to the actual detector column
-        # count.  The filter is a symmetric V-shaped ramp in frequency domain:
-        #   |freq_bin| / (N/2), peaking at 1.0 at Nyquist (bin N/2).
-        # This matches the original ramlak.mat shipped with DEBISim.
-        # Shape: (n_det, n_views) — matching the original .mat format.
-        n_det = self.machine_geometry['det_col_count']
-        n_views = self.recon_geometry['n_views']
-        half = n_det // 2
-        # Frequency-domain ramp filter |ω|, symmetric, length = n_det.
-        if n_det <= 1:
-            ramlak_1d = np.zeros(1, dtype=np.float64)
-        elif n_det % 2 == 0:
-            # Even: [0, 1/half, ..., 1, ..., 2/half, 1/half]  length = 2*half = n_det
-            ramlak_1d = np.concatenate([
-                np.arange(0, half + 1, dtype=np.float64),
-                np.arange(half - 1, 0, -1, dtype=np.float64)
-            ]) / half
-        else:
-            # Odd: [0, 1/half, ..., 1, ..., 1/half]  length = 2*half + 1 = n_det
-            ramlak_1d = np.concatenate([
-                np.arange(0, half + 1, dtype=np.float64),
-                np.arange(half, 0, -1, dtype=np.float64)
-            ]) / half
-        # Tile to (n_det, n_views) — all views use the same filter
-        self.ramlak = np.tile(
-            ramlak_1d[:, np.newaxis], (1, n_views)
-        ).astype(complex)
     # -------------------------------------------------------------------------
 
     def _make_vol_geom_3d(self, im_y, im_x, n_slices):
-        """Create a 3D vol_geom whose physical extents match the proj_geom.
+        """Create a 3D vol_geom in the units of the proj_geom (mm).
 
-        ASTRA's default vol_geom uses unit=1.0 voxel spacing, but our
-        proj_geom uses physical det_spacing (mm).  When pixel_size_mm != 1,
-        this asymmetry causes the volume to cover only a fraction of the
-        detector FOV — projections from off-center voxels land at the
-        wrong det_row, and back-projections place objects at the wrong
-        Z position.
-
-        This helper sets explicit physical bounds so vol voxels are sized
-        det_spacing_y x det_spacing_y x det_spacing_x mm — matching the
-        in-plane and slice pitch of the detector.
+        ASTRA's default vol_geom has unit voxels.  The detector is laid out
+        in mm, so the volume needs explicit bounds: voxels are
+        voxel_size_mm() in plane (the gantry diameter spans the image, the
+        detector pitch may be finer) and one detector row thick.
 
         Parameters mirror ``astra.create_vol_geom`` count args:
             im_y     = Y_count (rows)
             im_x     = X_count (cols)
             n_slices = Z_count
         """
-        ds_xy = float(self.machine_geometry['det_spacing_y'])  # in-plane pitch
-        ds_z = float(self.machine_geometry['det_spacing_x'])   # slice pitch
-        hx = im_x * ds_xy / 2.0
-        hy = im_y * ds_xy / 2.0
-        hz = n_slices * ds_z / 2.0
+        voxel_xy = float(self.voxel_size_mm())
+        voxel_z = float(self.machine_geometry['det_spacing_x'])   # slice pitch
+        hx = im_x * voxel_xy / 2.0
+        hy = im_y * voxel_xy / 2.0
+        hz = n_slices * voxel_z / 2.0
         return astra.create_vol_geom(
             im_y, im_x, n_slices,
             -hx, hx, -hy, hy, -hz, hz,
@@ -282,9 +248,9 @@ class ScannerTemplate(object):
 
     def _make_vol_geom_2d(self, im_y, im_x):
         """2D analogue of _make_vol_geom_3d — for the per-slice FBP path."""
-        ds_xy = float(self.machine_geometry['det_spacing_y'])
-        hx = im_x * ds_xy / 2.0
-        hy = im_y * ds_xy / 2.0
+        voxel_xy = float(self.voxel_size_mm())
+        hx = im_x * voxel_xy / 2.0
+        hy = im_y * voxel_xy / 2.0
         return astra.create_vol_geom(im_y, im_x, -hx, hx, -hy, hy)
 
     def _run_parallel_beam_fp(self, vol_data, verbose=False):
@@ -326,8 +292,8 @@ class ScannerTemplate(object):
                 astra.data3d.delete(self._astra_cache['proj_id'])
                 astra.algorithm.delete(self._astra_cache['alg_id'])
 
-            # Use physically-correct vol_geom (voxels sized det_spacing)
-            # so a phantom voxel at index z lands at det_row z in the sino.
+            # Volume in mm, so a phantom voxel at index z lands at det_row z
+            # and the projection holds line integrals in (volume units) x mm.
             vol_geom = self._make_vol_geom_3d(
                 orig_shape[0], orig_shape[1], orig_shape[2])
             vol_id = astra.data3d.create('-vol', vol_geom, data=vol_data)
@@ -405,8 +371,8 @@ class ScannerTemplate(object):
 
         # Lazily allocate the parallel3d cuda3d projector once (reused
         # across all 4 recon calls per bag: LAC1, LAC2, Compton, PE).
-        # Use physically-correct vol_geom (voxels sized det_spacing) so
-        # the recon places objects at the same coords as the input phantom.
+        # The vol_geom is in mm so the recon places objects at the same
+        # coords as the input phantom.
         if (not hasattr(self, '_astra_bp3d_projector_id') or
                 self._astra_bp3d_vol_shape != (det_rows, im_x, im_y)):
             if hasattr(self, '_astra_bp3d_projector_id'):
@@ -429,21 +395,30 @@ class ScannerTemplate(object):
         sino_padded = torch.nn.functional.pad(
             sino_gpu, (0, n_pad - det_cols))
         fft = torch.fft.fft(sino_padded, dim=-1)
-        freqs = torch.fft.fftfreq(n_pad, device=sino_gpu.device).abs()
-        fft.mul_(freqs)
+        # The filter is the transform of the band-limited ramp sampled on the
+        # detector (Kak & Slaney, eq. 3.61): h[0] = 1/4, h[odd n] =
+        # -1/(pi n)^2, h[even n] = 0.  Sampling |f| directly instead zeroes
+        # the DC term, which lowers the image in proportion to the object
+        # area.
+        offsets = torch.fft.fftfreq(n_pad, d=1.0 / n_pad,
+                                    device=sino_gpu.device)
+        odd = offsets.abs() % 2 == 1
+        kernel = torch.zeros(n_pad, device=sino_gpu.device,
+                             dtype=torch.float64)
+        kernel[0] = 0.25
+        kernel[odd] = -1.0 / (np.pi * offsets[odd].double()) ** 2
+        ramp = torch.fft.fft(kernel).real.float()
+        fft.mul_(ramp)
         filtered = torch.fft.ifft(fft, dim=-1).real[..., :det_cols]
-        # FBP normalization (calibrated against ASTRA's 2D FBP_CUDA with
-        # the same physically-sized vol_geom — produces LAC values that
-        # are invariant to pixel_size_mm):
-        #   pi / n_views              — angle integration step (dθ = π/N)
-        #   / det_spacing²            — direct_BP3D output scales as px²
-        #                               with physical vol_geom voxels (one
-        #                               px from the forward projection's
-        #                               path-length contribution; the
-        #                               second from BP voxel size).
-        det_spacing = float(self.machine_geometry['det_spacing_y'])
-        filtered.mul_(np.pi / (n_views * det_spacing * det_spacing))
-        del sino_gpu, sino_padded, fft, freqs
+        # FBP normalization:
+        #   pi / n_views       — angle integration step (dθ = π/N)
+        #   1 / det_spacing    — the kernel above is for unit detector pitch
+        #   det_spacing / voxel² — direct_BP3D is the adjoint of the forward
+        #                        projector: it returns the per-view sum
+        #                        scaled by voxel volume / detector pixel area
+        voxel = float(self.voxel_size_mm())
+        filtered.mul_(np.pi / (n_views * voxel * voxel))
+        del sino_gpu, sino_padded, fft, kernel, ramp
 
         # Pre-allocate output volume on GPU.  ASTRA parallel3d backprojects
         # into shape (det_rows, im_x, im_y).
@@ -684,11 +659,7 @@ def create_parallel_scanner(gantry_diameter_mm=512,
     import math
 
     n_pixels = int(math.ceil(gantry_diameter_mm / pixel_size_mm))
-    # det_spacing_y determines img_scale via 1/det_spacing_y
-    # For the recon pixel to equal pixel_size_mm:
-    #   recon_pixel = gantry_diameter / n_pixels = pixel_size_mm
-    #   det_spacing_y is the physical detector element pitch — for parallel
-    #   beam it equals the recon pixel size.
+    # the detector element pitch equals the reconstructed pixel size
     det_spacing_y = pixel_size_mm
     det_col_count = n_pixels
 
@@ -706,9 +677,6 @@ def create_parallel_scanner(gantry_diameter_mm=512,
         view_range=view_range,
         slice_thickness=pixel_size_mm,
         image_dims=(n_pixels, n_pixels, n_slices),
-        # Ram-Lak filter is generated dynamically in set_recon_geometry()
-        # based on det_col_count — no static file needed.
-        ramlak=None,
         # ASTRA's FBP_CUDA returns values in correct LAC units
         # regardless of det_spacing_y, so no additional scaling is
         # needed.  (The upstream img_scale=1/det_spacing_y was a
