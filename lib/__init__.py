@@ -1,6 +1,4 @@
-import os, warnings
-
-warnings.filterwarnings('ignore')
+import os
 
 # directory specifications
 
@@ -31,9 +29,6 @@ MU_TARGETS_DENSITY_FILE     = os.path.join(MU_DIR, 'targets_density.txt')
 MU_XCOM_DBASE_CMD           = os.path.join(XCOM_DIR, 'XCOM', 'a.out')
 
 # scanner metadata, config + specifications
-SCANNER_FILE_NAME           = os.path.join(SCANNER_DIR, '%s.scanner')
-#TODO: CHANGE THIS TO DESIRED DIRECTORY
-FCT_TMP_DIR                 = '/home/ubuntu/temp/'
 RAMLAK_FILTER_FILE          = os.path.join(SCANNER_DIR, 'ramlak.mat')
 SPECTRUM_FILE_NAME          = os.path.join(SCANNER_DIR, '%s_%ikV.txt')
 CUSTOM_SHAPES_DIR           = os.path.join(EXAMPLE_DIR, 'custom_shapes')

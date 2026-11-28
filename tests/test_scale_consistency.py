@@ -109,11 +109,9 @@ class TestScaleInvariants:
         pipeline = self._make_pipeline(scanner)
         try:
             assert pipeline.scale == 0.1
-            # Default: img_scale = 1/det_spacing_y = 1/0.5 = 2.0
-            # sino_correction = 1/0.1 = 10
-            # Chain: sinogram × 10 → FBP → LAC × 2.0
-            # This gives LAC in 2× cm⁻¹ — which is wrong for FBP_CUDA
-            # but correct for legacy BP3D that divides by det_spacing internally
+            # ASTRA FBP returns LAC directly: the only unit conversion is
+            # the pipeline's sinogram scaling (1/self.scale).
+            assert scanner.recon_params['img_scale'] == 1.0
         finally:
             self._cleanup_pipeline(pipeline)
 
@@ -212,7 +210,7 @@ class TestMultiScaleFBP:
         scanner, vol, input_lac, px = scanner_and_phantom
 
         sino = scanner.run_fwd_projector(vol)
-        sino_recon = np.moveaxis(sino, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sino, -1, 0)
         rec = scanner.reconstruct_data(sino_recon)
 
         # Sample center
@@ -238,7 +236,7 @@ class TestMultiScaleFBP:
         img_scale = scanner.recon_params['img_scale']
 
         sino = scanner.run_fwd_projector(vol)
-        sino_recon = np.moveaxis(sino, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sino, -1, 0)
         rec = scanner.reconstruct_data(sino_recon)
 
         if rec.shape[0] < rec.shape[1]:
@@ -317,7 +315,7 @@ class TestEnergyLoopScaling:
         sinogram = buffer.cpu().numpy()
 
         # Reconstruct
-        sino_recon = np.moveaxis(sinogram, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sinogram, -1, 0)
         rec = scanner.reconstruct_data(sino_recon)
 
         # Apply img_scale
@@ -379,7 +377,7 @@ class TestEnergyLoopScaling:
         buffer.add_(np.log(pc_sum))
         sinogram = buffer.cpu().numpy()
 
-        sino_recon = np.moveaxis(sinogram, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sinogram, -1, 0)
         rec = scanner.reconstruct_data(sino_recon)
 
         if rec.shape[0] < rec.shape[1]:
@@ -400,44 +398,13 @@ class TestEnergyLoopScaling:
 
 
 # ===========================================================================
-# 5. Scatter Path Scale Consistency
-# ===========================================================================
-
-class TestScatterPathScale:
-    """Verify that the scatter reconstruction path uses the same
-    img_scale as the main reconstruction path."""
-
-    def test_scatter_scale_reads_from_config(self):
-        """The scatter path (formerly hardcoded scale=10) should read
-        from scanner.recon_params['img_scale']."""
-        # Verify the code no longer hardcodes scale=10
-        import inspect
-        from src.debisim_pipeline import DEBISimPipeline
-        source = inspect.getsource(DEBISimPipeline.add_scatter_to_ct_projection_slice)
-
-        assert "scale = 10" not in source, \
-            "Scatter path still has hardcoded 'scale = 10'"
-        assert "self.scanner.recon_params['img_scale']" in source or \
-               "recon_params" in source, \
-            "Scatter path should read img_scale from scanner config"
-
-
-# ===========================================================================
-# 6. In-plane axis orientation (regression guard for GPU-direct recon)
+# 6. In-plane registration of the reconstruction with the phantom
 # ===========================================================================
 
 class TestReconOrientation:
-    """Lock in the in-plane (X/Y) orientation that the pipeline's recon
-    produces.  A previous GPU-direct refactor via direct_BP3D + parallel3d
-    flipped the Y axis relative to the legacy 2D per-slice FBP_CUDA path
-    because of a pre-existing vol_geom <-> proj_geom physical-extent
-    mismatch (vol voxels at unit=1, detector pitch at det_spacing_x).
-    Downstream code (DICOM positions, ROI labels) is calibrated to the
-    legacy orientation, so any reorganization that flips Y will mis-align
-    GT labels against the recon and cause user-visible 'noise' artifacts.
-
-    These tests fail if the recon's in-plane orientation changes from
-    the legacy convention.
+    """The reconstruction must land on the same voxels as the phantom that
+    was projected: GT labels, DICOM positions and RT-Struct contours are
+    all taken from the phantom grid.
     """
 
     def test_offcenter_dot_appears_in_correct_in_plane_quadrant(self):
@@ -461,20 +428,33 @@ class TestReconOrientation:
         phantom[44:52, 12:20, 1:3] = 5.0  # im_x ~48, im_y ~16, z ~2
 
         sino = scanner.run_fwd_projector(phantom)
-        sino_pipeline = np.moveaxis(sino, -1, 0)[:, :, ::-1].copy()
+        sino_pipeline = np.ascontiguousarray(np.moveaxis(sino, -1, 0))
         rec = scanner.reconstruct_data(sino_pipeline)
         assert rec.shape == (n_slices, im_x, im_y)
 
-        # Find the argmax — should land in the same quadrant as the phantom
-        argmax = np.unravel_index(np.argmax(rec), rec.shape)
-        z, x, y = argmax
-        cx, cy = im_x // 2, im_y // 2
+        # The argmax must fall inside the phantom dot, not its mirror
+        z, x, y = np.unravel_index(np.argmax(rec), rec.shape)
+        assert 44 <= x < 52, f"dot at im_x 44..51 reconstructed at im_x={x}"
+        assert 12 <= y < 20, f"dot at im_y 12..19 reconstructed at im_y={y}"
 
-        # High-X (>= center) and low-Y (< center) — same quadrant as phantom
-        assert x >= cx, (
-            f"In-plane X axis flipped: phantom dot at im_x≈48 (>{cx}) "
-            f"but recon argmax at im_x={x} (<{cx}).  This indicates a "
-            f"GPU-direct/parallel3d Y-axis flip regression.")
-        assert y < cy, (
-            f"In-plane Y axis flipped: phantom dot at im_y≈16 (<{cy}) "
-            f"but recon argmax at im_y={y} (>={cy})")
+    def test_recon_is_not_rotated_against_phantom(self):
+        """Off-centre asymmetric objects must overlap the phantom; a
+        rotation by a single view step already breaks this."""
+        import numpy as np
+        from lib.forward_model.scanner_template import create_parallel_scanner
+
+        n = 128
+        scanner = create_parallel_scanner(
+            gantry_diameter_mm=n, pixel_size_mm=1.0, n_slices=4, n_views=180)
+
+        phantom = np.zeros((n, n, 4), dtype=np.float32)
+        phantom[90:110, 20:30, :] = 1.0
+        phantom[100:110, 20:60, :] = 1.0
+        phantom[30:36, 96:102, :] = 2.0
+
+        sino = scanner.run_fwd_projector(phantom)
+        rec = scanner.reconstruct_data(
+            np.ascontiguousarray(np.moveaxis(sino, -1, 0)))
+
+        corr = np.corrcoef(rec[1].ravel(), phantom[:, :, 1].ravel())[0, 1]
+        assert corr > 0.97, f"recon/phantom correlation {corr:.4f}"

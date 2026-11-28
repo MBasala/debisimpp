@@ -21,11 +21,8 @@ import builtins
 import os
 import pickle
 import time
-import warnings
-warnings.filterwarnings('ignore')
 
 import numpy as np
-import scipy.ndimage as sptx
 import torch
 import torch.nn as nn
 from typing import List, Any, Optional
@@ -58,22 +55,17 @@ T_INT     = torch.long        # torch index dtype (must be long for indexing)
 # Output dtype for DICOM/FITS storage — fixed by spec, not templated
 STORAGE_DTYPE = np.int16
 
-from lib.__init__ import MU_DIR, SCANNER_DIR, SPECTRA_DIR, DEFAULT_SIM_DIR
+from lib import MU_DIR, SCANNER_DIR, SPECTRA_DIR, DEFAULT_SIM_DIR
 from lib.bag_generator.baggage_creator_3d import BaggageImage3D, Object3D
 from lib.bag_generator.shape_list_handle import ShapeListHandle
 from lib.forward_model.mu_database_handler import MuDatabaseHandler
 from lib.misc.ctlib import effective_atomic_number
-from lib.bag_generator.baggage_creator_2d import BaggageImage2D
 from lib.bag_generator.image_voxelizer_3d import ImageVoxelizer3D
 from lib.forward_model.scanner_template import ScannerTemplate
-from lib.forward_model.scatter_simulator import ScatterSimulator
 from lib.decomposer.cdm_decomposer import CDMDecomposer
 from lib.misc.util import (save_fits_data, save_fits_data_async, flush_async_io,
                             read_fits_data, get_logger,
                             submit_async_io, MonolithicArchive)
-
-if torch.cuda.is_available():
-    torch.set_default_tensor_type(torch.cuda.FloatTensor)
 
 """-----------------------------------------------------------------------------
 * Module Description:
@@ -203,9 +195,40 @@ default_file_locations = dict(
 )
 
 
-DEFAULT_FWD_MODEL_ARGS = dict(add_poisson_noise=True,
-                              add_system_noise=True,
-                              system_gain=1)
+# Detector electronic noise (standard deviation), expressed in photons of the
+# mean detected energy.
+DEFAULT_ELECTRONIC_NOISE_STD = 5.0
+
+
+def accumulate_energy_bin(signal, line_integrals, n_photons, energy_kev,
+                          add_poisson_noise):
+    """Add one energy bin of an energy-integrating detector to ``signal``.
+
+    Photon counts are Poisson distributed with mean
+    ``n_photons * exp(-line_integrals)``; every detected photon contributes
+    ``energy_kev`` to the signal.  ``line_integrals`` is overwritten.
+    """
+    counts = line_integrals.neg_().exp_().mul_(n_photons)
+    if add_poisson_noise:
+        counts = torch.poisson(counts)
+    signal.add_(counts, alpha=energy_kev)
+
+
+def signal_to_sinogram(signal, flat_field, mean_energy_kev,
+                       electronic_noise_std):
+    """Convert the accumulated detector signal (keV) to line integrals, in place.
+
+    :param flat_field:            unattenuated signal, sum(n_photons * energy)
+    :param mean_energy_kev:       mean detected photon energy of the flat field
+    :param electronic_noise_std:  electronic noise in photons of mean energy
+                                  (0 disables it)
+    """
+    if electronic_noise_std > 0:
+        signal.add_(torch.randn_like(signal),
+                    alpha=electronic_noise_std * mean_energy_kev)
+    # Photon starvation floor: the signal of one photon of mean energy.
+    signal.clamp_(min=mean_energy_kev)
+    return signal.log_().neg_().add_(float(log(flat_field)))
 
 
 class DEBISimPipeline(object):
@@ -306,23 +329,22 @@ class DEBISimPipeline(object):
         # Multiplying by density gives LAC in cm⁻¹.
         #
         # self.scale is ALWAYS 0.1 (cm⁻¹ → mm⁻¹) in the mu_curve that
-        # feeds the energy loop.  This keeps the projection values in a
-        # range where exp(-proj) produces meaningful photon counts for the
-        # Poisson noise model (system_gain=2.5e-3 was calibrated for this).
-        #
-        # img_scale (applied after FBP) converts the reconstruction back
-        # to physical LAC units for HU conversion.  Their product must
-        # produce correct LAC:
+        # feeds the energy loop: the ASTRA geometries are in mm, so the
+        # projections are true (dimensionless) line integrals.
         #
         #   mu_curve = mu(cm²/g) × density(g/cm³) × 0.1
-        #   recon_lac = FBP(sinogram) × img_scale
-        #   HU = (recon_lac - mu_w) / mu_w × 1000
         #
-        # For img_scale=1.0 (FBP_CUDA), self.scale=0.1 means the FBP
-        # output is in mm⁻¹.  The sinogram post-processing then scales
-        # by (1 / self.scale) to convert back to cm⁻¹ before saving.
-        #
-        self.scale = 0.1  # always cm→mm for noise model compatibility
+        # run_reconstructor() multiplies the sinogram by 1/self.scale so
+        # that reconstruction returns LAC in cm⁻¹.  recon_params['img_scale']
+        # is a reconstructor-specific calibration factor applied on top of
+        # that (1.0 for the ASTRA paths).
+        self.scale = 0.1
+
+        # Compute device, resolved per pipeline instance so that a worker
+        # process can pick its GPU (CUDA_VISIBLE_DEVICES) before CUDA is
+        # initialised.
+        self.device = torch.device(
+            'cuda' if torch.cuda.is_available() else 'cpu')
 
         # Beam hardening / metal artifact correction flags.
         # Set via config or overridden before run_reconstructor().
@@ -382,9 +404,7 @@ class DEBISimPipeline(object):
                                           baggage_creator_args,
                                           prior_image=None,
                                           prior_list=None,
-                                          save_images=['gt'],
-                                          slicewise=False,
-                                          template=2
+                                          save_images=['gt']
                                           ):
         """
         ------------------------------------------------------------------------
@@ -408,31 +428,17 @@ class DEBISimPipeline(object):
         bag_vol_shape = list(self.image_shape_3d)
         # bag_vol_shape[2] = max(bag_vol_shape[2], 350)
 
-        if not slicewise:
-            # BaggageImage3D.gantry_dia controls the bag boundary polygon
-            # and ws_bag working volume size.  It expects the same units as
-            # img_vol (voxels), but upstream hardcoded offsets assume ~512.
-            # Pass gantry_diameter_mm here (matches upstream's assumption
-            # that pixel_size=1mm) — the ws_bag is oversized but gets
-            # cropped to img_vol at finalization.
-            virtual_bag_creator = BaggageImage3D(img_vol=tuple(bag_vol_shape),
-                                                 sim_dir=self.f_loc['gt_dir'],
-                                                 logfile=self.logfile,
-                                                 gantry_dia=int(
-                                                     self.scanner_geometry['gantry_diameter']),
-                                                 prior_image=prior_image,
-                                                 debug=self.debug
-                                         )
-        else:
-            virtual_bag_creator = BaggageImage2D(img_vol=tuple(bag_vol_shape),
-                                                 sim_dir=self.f_loc['gt_dir'],
-                                                 logfile=self.logfile,
-                                                 gantry_dia=int(
-                                                     self.scanner_geometry['gantry_diameter']),
-                                                 prior_image=prior_image,
-                                                 template=template,
-                                                 debug=self.debug
-                                         )
+        # The bag creator works on the voxel grid: FOV diameter in voxels,
+        # plus the voxel size to convert its physical offsets.
+        virtual_bag_creator = BaggageImage3D(
+            img_vol=tuple(bag_vol_shape),
+            sim_dir=self.f_loc['gt_dir'],
+            logfile=self.logfile,
+            gantry_dia=bag_vol_shape[0],
+            mm_per_voxel=self.scanner.voxel_size_mm(),
+            prior_image=prior_image,
+            debug=self.debug
+        )
 
         # get Object3D list — either calibration phantom or random bag
         _bag_args = dict(baggage_creator_args)
@@ -474,7 +480,8 @@ class DEBISimPipeline(object):
             zd = (self.gt_image_3d.shape[2] - self.zwidth)//2
             self.gt_image_3d = self.gt_image_3d[:,:,zd:-zd]
 
-        self.gt_image_3d = torch.as_tensor(self.gt_image_3d)
+        self.gt_image_3d = torch.as_tensor(self.gt_image_3d,
+                                           device=self.device)
 
         if virtual_bag_creator.logger.hasHandlers():
             virtual_bag_creator.logger.handlers.clear()
@@ -485,24 +492,8 @@ class DEBISimPipeline(object):
 
         self.sf_obj_list = sf_obj_list
 
-        # create compton_image - this is used for forward modeling
-        self.compton_image_3d = torch.zeros_like(self.gt_image_3d,
-                                                 dtype=T_FLOAT)
-
-        # replace gt label with compton value ---------------------------------
-        for sf_obj in sf_obj_list:
-            self.compton_image_3d = torch.where(
-                self.gt_image_3d==sf_obj['label'],
-                torch.Tensor([self.mu.material(sf_obj['material'], 
-                                               'compton')]),
-                self.compton_image_3d)
-
-            if sf_obj['lqd_flag']:
-                self.compton_image_3d = torch.where(
-                    self.gt_image_3d == sf_obj['lqd_param']['lqd_label'],
-                    torch.Tensor([self.mu.material(sf_obj['lqd_param']['lqd_material'],
-                                                   'compton')]),
-                    self.compton_image_3d)
+        # compton image - this is used for forward modeling
+        self.compton_image_3d = self._material_property_image('compton')
         # ---------------------------------------------------------------------
 
         # get attenuation curves for each material in the bag -----------------
@@ -573,10 +564,8 @@ class DEBISimPipeline(object):
         self.logger.info("Details:")
 
         print_table = []
-        header = ['Label', 'Shape', 'Material', 'Lqd.']
-
-        if not slicewise:
-            header = header + ['Center/Base', 'Dim/Apex', 'Rot/Radius']
+        header = ['Label', 'Shape', 'Material', 'Lqd.',
+                  'Center/Base', 'Dim/Apex', 'Rot/Radius']
 
         for sf_obj in sf_obj_list:
 
@@ -592,20 +581,17 @@ class DEBISimPipeline(object):
             elif sf_obj['shape'] in ['C']:
                 ind1, ind2, ind3 = 'base', 'apex', 'radius1'
 
-            if not slicewise:
-                print_list.append('(%i,%i,%i)' % (sf_obj['geom'][ind1][0],
-                                                  sf_obj['geom'][ind1][1],
-                                                  sf_obj['geom'][ind1][2]))
-                print_list.append('(%i,%i,%i)' % (sf_obj['geom'][ind2][0],
-                                                  sf_obj['geom'][ind2][1],
-                                                  sf_obj['geom'][ind2][2]))
+            print_list.append('(%i,%i,%i)' % (sf_obj['geom'][ind1][0],
+                                              sf_obj['geom'][ind1][1],
+                                              sf_obj['geom'][ind1][2]))
+            print_list.append('(%i,%i,%i)' % (sf_obj['geom'][ind2][0],
+                                              sf_obj['geom'][ind2][1],
+                                              sf_obj['geom'][ind2][2]))
 
             if sf_obj['shape'] in ['B', 'E', 'S', 'T', 'M']:
-                if not slicewise:
-                    print_list.append('(%i,%i,%i)' % (sf_obj['geom'][ind3][0],
-                                                      sf_obj['geom'][ind3][1],
-                                                      sf_obj['geom'][ind3][2]))
-
+                print_list.append('(%i,%i,%i)' % (sf_obj['geom'][ind3][0],
+                                                  sf_obj['geom'][ind3][1],
+                                                  sf_obj['geom'][ind3][2]))
             else:
                 print_list.append('%i' % (sf_obj['geom'][ind3]))
 
@@ -749,25 +735,13 @@ class DEBISimPipeline(object):
 
             self.compton_image_3d, self.gt_image_3d = \
                 voxelizer.voxelize_3d_image()
+            self.compton_image_3d = self.compton_image_3d.to(self.device)
+            self.gt_image_3d = self.gt_image_3d.to(self.device)
 
             del voxelizer
         else:
-            self.gt_image_3d = torch.as_tensor(gt_image)
-
-            # Build compton image via LUT instead of per-object torch.where loop
-            _max_lbl = int(self.gt_image_3d.max().item()) + 1
-            _compton_lut = torch.zeros(_max_lbl, dtype=torch.float,
-                                       device=self.gt_image_3d.device)
-            for sf_obj in sf_obj_list:
-                _compton_lut[sf_obj['label']] = self.mu.material(
-                    sf_obj['material'], 'compton')
-                if sf_obj.get('lqd_flag') and sf_obj.get('lqd_param'):
-                    _compton_lut[sf_obj['lqd_param']['lqd_label']] = \
-                        self.mu.material(sf_obj['lqd_param']['lqd_material'],
-                                         'compton')
-
-            self.compton_image_3d = _compton_lut[
-                self.gt_image_3d.long().clamp(0, _max_lbl - 1)]
+            self.gt_image_3d = torch.as_tensor(gt_image, device=self.device)
+            self.compton_image_3d = self._material_property_image('compton')
 
         self.save_dect_ground_truth_images(images=save_images)
     # --------------------------------------------------------------------------
@@ -775,8 +749,7 @@ class DEBISimPipeline(object):
     def generate_polychromatic_ct_projection(self,
                                             add_poisson_noise=True,
                                             add_system_noise=True,
-                                            system_gain=2.5e-3,
-                                            shot_gain=5e-5,
+                                            electronic_noise_std=DEFAULT_ELECTRONIC_NOISE_STD,
                                             spectrum=1):
         """
         ------------------------------------------------------------------------
@@ -786,10 +759,15 @@ class DEBISimPipeline(object):
         spectrum in the Xray source model dictionary, self.xray_source_model and
         saves it in the sino/ folder in the simulation directory.
 
-        :param add_poisson_noise:   Set to True if Poisson noise is to be added.
-        :param add_system_noise:    Set to True if Gaussian shot noise is to be
-                                    added.
-        :param system_gain:         Gain for Gaussian shot noise
+        The detector is energy integrating: photon counts in every keV bin
+        are Poisson distributed and each photon is weighted by its energy.
+        Electronic noise is added once to the integrated signal.
+
+        :param add_poisson_noise:   Set to True to add photon (quantum) noise.
+        :param add_system_noise:    Set to True to add Gaussian electronic
+                                    noise.
+        :param electronic_noise_std: Electronic noise std in photons of the
+                                    mean detected energy.
         :param spectrum:            index of the spectrum as specified in self.
                                     xray_source_model.
 
@@ -807,7 +785,8 @@ class DEBISimPipeline(object):
         curr_pc = self.xray_source_model['dosage'][i-1]
 
         material_list = unique(list(self.material_curve.keys()))
-        pc_sum = 0
+        pc_sum = 0      # flat-field detector signal, sum(photons × keV)
+        photon_sum = 0  # flat-field photon count
 
         # --- Build label-to-material index map on CPU (numpy) -------------------
         # The ref_image for each keV is assembled via numpy LUT indexing and
@@ -940,19 +919,12 @@ class DEBISimPipeline(object):
                 self.scanner.run_fwd_projector_gpu_direct(
                     ref_image_gpu, proj_curr_gpu)
 
-                # Beer-Lambert + noise + accumulate — all on GPU
-                scale = curr_pc * curr_spectrum[e - 10] * system_gain * e
-                curr = proj_curr_gpu.neg().exp_().mul_(scale)
-
-                if add_poisson_noise:
-                    curr.clamp_(min=0.0)
-                    curr = torch.poisson(curr)
-
-                if add_system_noise:
-                    curr.add_(torch.randn_like(curr), alpha=shot_gain)
-
-                projection_buffer_gpu.add_(curr)
-                pc_sum += scale
+                # Beer-Lambert + quantum noise + energy-integrating detection
+                n_photons = curr_pc * curr_spectrum[k]
+                accumulate_energy_bin(projection_buffer_gpu, proj_curr_gpu,
+                                      n_photons, float(e), add_poisson_noise)
+                pc_sum += n_photons * e
+                photon_sum += n_photons
 
                 kev_iter.set_description(
                     f"GPU keV {e}\t", refresh=True)
@@ -960,12 +932,11 @@ class DEBISimPipeline(object):
             del ref_image_gpu, proj_curr_gpu, voxel_idx_dhw, bg_mask_dhw
             del lac_lut_gpu
         else:
-            # ============ CPU FALLBACK PATH (cone-beam, non-CUDA) =============
+            # ============ CPU FALLBACK PATH (torch without CUDA) ==============
             # Double-buffered: prefetch thread fills next ref_image on CPU
             # while ASTRA projects the current one.
             self.logger.info(
-                "Using CPU fallback ASTRA path (geometry not parallel3d "
-                "or no CUDA)")
+                "Using CPU fallback ASTRA path (torch has no CUDA)")
 
             voxel_mat_idx_safe_cpu = voxel_mat_idx_safe_gpu.cpu().numpy()
             bg_mask_cpu = bg_mask_gpu.cpu().numpy()
@@ -998,16 +969,12 @@ class DEBISimPipeline(object):
                 curr = torch.as_tensor(proj_np, device=_gt_device)
                 del proj_np
 
-                scale = curr_pc * curr_spectrum[e - 10] * system_gain * e
-                curr.neg_().exp_().mul_(scale)
-                if add_poisson_noise:
-                    curr.clamp_(min=0.0)
-                    curr = torch.poisson(curr)
-                if add_system_noise:
-                    curr.add_(torch.randn_like(curr), alpha=shot_gain)
-                projection_buffer_gpu.add_(curr)
+                n_photons = curr_pc * curr_spectrum[e - self.keV_range[0]]
+                accumulate_energy_bin(projection_buffer_gpu, curr,
+                                      n_photons, float(e), add_poisson_noise)
                 del curr
-                pc_sum += scale
+                pc_sum += n_photons * e
+                photon_sum += n_photons
 
                 if prefetch_fut is not None:
                     prefetch_fut.result()
@@ -1030,11 +997,11 @@ class DEBISimPipeline(object):
         if hasattr(self, 'zeff_image_3d') and torch.is_tensor(self.zeff_image_3d):
             self.zeff_image_3d = self.zeff_image_3d.to(_gt_device)
 
-        # Convert accumulated projection to log-attenuation sinogram (on GPU)
-        projection_buffer_gpu.clamp_(min=1.0)
-        projection_buffer_gpu.log_()
-        projection_buffer_gpu.neg_()
-        projection_buffer_gpu.add_(log(pc_sum))
+        # Convert the accumulated detector signal to a log-attenuation
+        # sinogram (on GPU)
+        signal_to_sinogram(
+            projection_buffer_gpu, pc_sum, pc_sum / photon_sum,
+            electronic_noise_std if add_system_noise else 0.0)
 
         # NOTE: The sinogram is stored in self.scale units (mm⁻¹ when
         # self.scale=0.1).  The correction to cm⁻¹ is applied later in
@@ -1052,145 +1019,6 @@ class DEBISimPipeline(object):
         self.logger.info(f"Time Taken: {time.time() - t0}")
 
         return projection_buffer
-    # --------------------------------------------------------------------------
-
-    def add_scatter_to_ct_projection_slice(self,
-                                      add_poisson_noise=True,
-                                      add_system_noise=True,
-                                      system_gain=5e-3,
-                                      spectrum=1,
-                                      slice_no=150,
-                                      sinogram_buffer=None
-                                      ):
-        """
-        ------------------------------------------------------------------------
-        Add deterministic first-order scattering artifacts to the slice. The
-        algorithm is adopted from:
-
-        Freud, N., et al. "Deterministic simulation of first-order scattering
-        in virtual X-ray imaging." Nuclear Instruments and Methods in Physics
-        Research Section B: Beam Interactions with Materials and Atoms 222.1-2
-        (2004): 285-300.
-
-        :param add_poisson_noise:   Set to True if Poisson noise is to be added.
-        :param add_system_noise:    Set to True if Gaussian shot noise is to be
-                                    added.
-        :param system_gain:         Gain for Gaussian shot noise
-        :param spectrum:            index of the spectrum as specified in self.
-                                    xray_source_model.
-        :param slice_no:            Slice to which scatter is to be added.
-        :param sinogram_buffer:     Optional pre-computed sinogram array.
-                                    If provided, avoids re-reading from disk.
-
-        :return
-        ------------------------------------------------------------------------
-        """
-
-        if sinogram_buffer is not None:
-            sino_buf = sinogram_buffer
-        elif not os.path.exists(self.f_loc['sino_file']%spectrum):
-            sino_buf = self.generate_polychromatic_ct_projection(
-                add_poisson_noise=add_poisson_noise,
-                add_system_noise=add_system_noise,
-                system_gain=system_gain,
-                spectrum=spectrum
-            )
-        else:
-            flush_async_io()
-            _field = 1 if getattr(self, 'compress_data', False) else 0
-            sino_buf = read_fits_data(
-                self.f_loc['sino_file'] % spectrum, _field)
-
-        self.sino = sino_buf[slice_no, :, :].copy()
-
-        i = spectrum
-        self.logger.info("Generating Polyenergetic Sinograms "
-                         "for Spectrum %i ..." % (i))
-
-        curr_spectrum = loadtxt(self.xray_source_model['spectra'][i - 1])[:, 1]
-        material_list = unique(list(self.material_curve.keys()))
-
-        # set up the scatter simulation framework
-        scatter_sim   = ScatterSimulator(self.scanner,
-                                         self.sf_obj_list)
-        scatter_sim.set_scatter_calculator(
-            self.gt_image_3d[:, :, slice_no].cpu().numpy())
-
-        kev_iter = tqdm(self.keV_range[:curr_spectrum.size])
-
-        # initialize the scattering projection
-        scatter_projn = zeros_like(self.sino.shape)
-
-        # Calculate scatter projections for energy level
-        for e in kev_iter:
-            k = e - self.keV_range[0]
-            ref_image = torch.zeros_like(self.compton_image_3d)
-            kev_iter.set_description(f"Calculating Scatter at Energy Level, {e} keV:\t",
-                                     refresh=True)
-
-            for mat in material_list:
-                ref_image = torch.where(
-                    self.compton_image_3d == self.mu.material(mat, 'compton'),
-                    torch.Tensor([self.material_curve[mat][k]]),
-                    ref_image)
-
-            scatter_projn = scatter_sim.get_scatter_projections(
-                atten_image=ref_image[:,:,slice_no].cpu().numpy(),
-                e=e,
-                xray_specs=self.xray_source_model,
-                spectrum=curr_spectrum
-            )
-
-        pc_sum = self.xray_source_model['dosage'][spectrum-1]
-
-        projn = (self.sino - log(pc_sum))
-        projn = np.exp(-projn)
-
-        projn = projn + scatter_projn.T
-
-        _device = 'cuda' if torch.cuda.is_available() else 'cpu'
-        s_projn = torch.as_tensor(projn, dtype=torch.float, device=_device)
-
-        s_projn = torch.where(s_projn<1,
-                              torch.tensor(1.0, device=_device), s_projn)
-        s_projn = torch.log(s_projn)
-        s_projn = torch.neg(s_projn)
-        s_projn = torch.add(s_projn,  log(pc_sum))
-        self.scatter_sino = s_projn.cpu().numpy()
-
-        spectra = [loadtxt(spec)[:self.maxkV,1]
-                   for spec in self.xray_source_model['spectra']]
-
-        self.mu.calculate_lac_hu_values('water', spectra)
-        mu_w = self.mu.material('water')
-        cmin, cmax, offset = -1000, 3.2e4, 0
-        scale = self.scanner.recon_params['img_scale']
-
-        # ---- Audit fix (mirrors BHC + decomposer scaling fixes) -----------
-        # The scatter and direct sinograms are in PHYSICAL line-integral
-        # units (cm⁻¹·cm after the vol_geom physical-extent fix in a4d97b9).
-        # The recon chain expects the sino in (1/self.scale)× scale so that
-        # FBP_CUDA recovers LAC in cm⁻¹ (matching mu_w['lac_1'] used in the
-        # HU formula below).  Previously the scatter path skipped this
-        # rescale and the recon came out in mm⁻¹ — HU would be off by 10×.
-        sino_correction = 1.0 / self.scale \
-            if abs(self.scale - 1.0) > 1e-6 else 1.0
-
-        self.scatter_recon = self.scanner.reconstruct_data(
-            self.scatter_sino * sino_correction)
-        self.scatter_recon *= scale
-        self.scatter_recon = \
-            (self.scatter_recon - mu_w['lac_1']) / mu_w['lac_1'] * 1000 + offset
-        self.scatter_recon = clip(self.scatter_recon, cmin, cmax).astype(STORAGE_DTYPE)
-
-        self.recon = self.scanner.reconstruct_data(
-            self.sino * sino_correction)
-        self.recon *= scale
-        self.recon = (self.recon - mu_w['lac_1']) / mu_w['lac_1'] * 1000 + offset
-        self.recon = clip(self.recon, cmin, cmax).astype(STORAGE_DTYPE)
-
-        return self.scatter_sino, self.scatter_recon, self.sino, self.recon
-
     # --------------------------------------------------------------------------
 
     def run_bag_generator(self,
@@ -1276,7 +1104,7 @@ class DEBISimPipeline(object):
     def run_fwd_model(self,
                       add_poisson_noise=True,
                       add_system_noise=True,
-                      system_gain=5e-4):
+                      electronic_noise_std=DEFAULT_ELECTRONIC_NOISE_STD):
         """
         ------------------------------------------------------------------------
         Run the forward X-ray modelling block - generates polychromatic proj-
@@ -1284,10 +1112,11 @@ class DEBISimPipeline(object):
         self.generate_polychromatic_ct_projection() over all the spectra in the
         model.
 
-        :param add_poisson_noise:   Set to True if Poisson noise is to be added.
-        :param add_system_noise:    Set to True if Gaussian shot noise is to be
-                                    added.
-        :param system_gain:         Gain for Gaussian shot noise
+        :param add_poisson_noise:   Set to True to add photon (quantum) noise.
+        :param add_system_noise:    Set to True to add Gaussian electronic
+                                    noise.
+        :param electronic_noise_std: Electronic noise std in photons of the
+                                    mean detected energy.
         :return:
         ------------------------------------------------------------------------
         """
@@ -1297,7 +1126,7 @@ class DEBISimPipeline(object):
             sino = self.generate_polychromatic_ct_projection(
                 add_poisson_noise=add_poisson_noise,
                 add_system_noise=add_system_noise,
-                system_gain=system_gain,
+                electronic_noise_std=electronic_noise_std,
                 spectrum=spec_no + 1
             )
             sinograms.append(sino)
@@ -1306,284 +1135,15 @@ class DEBISimPipeline(object):
         self.logger.info("Xray data generated")
         self.logger.info("=" * 80)
 
-        # Stash raw (projector-format) sinograms so callers like
-        # run_fwd_model_with_motion_artifacts() can interleave from
-        # memory instead of re-reading from disk.
-        self._raw_sinograms = sinograms
-
         # Use in-memory sinograms directly — no disk read-back needed.
         # The async FITS writes are still running in background for persistence.
         if self.xray_source_model['num_spectra']==2:
-            data1 = moveaxis(sinograms[0], -1, 0)
-            data1 = data1[:, :, ::-1]
-            data2 = moveaxis(sinograms[1], -1, 0)
-            data2 = data2[:, :, ::-1]
-
-            self.data1 = np.ascontiguousarray(data1)
-            self.data2 = np.ascontiguousarray(data2)
+            self.data1 = np.ascontiguousarray(moveaxis(sinograms[0], -1, 0))
+            self.data2 = np.ascontiguousarray(moveaxis(sinograms[1], -1, 0))
 
         elif self.xray_source_model['num_spectra']==1:
-            data = moveaxis(sinograms[0], -1, 0)
-            data = data[:, :, ::-1]
-
-            self.data = np.ascontiguousarray(data)
+            self.data = np.ascontiguousarray(moveaxis(sinograms[0], -1, 0))
     # --------------------------------------------------------------------------
-
-    def run_fwd_model_with_motion_artifacts(self,
-                                            n_steps=3,
-                                            blur_res=6,
-                                            mode='bag',
-                                            bag_params=None,
-                                            lqd_params=None,
-                                            obj_params=None,
-                                            fwd_model_args=None
-                                            ):
-        """
-        -----------------------------------------------------------------------
-
-        :param n_steps:
-        :param blur_res:
-        :param mode:
-        :param bag_params:
-        :param lqd_params:
-        :param obj_params:
-        :return:
-        -----------------------------------------------------------------------
-        """
-
-        if fwd_model_args is None:
-            fwd_model_args = dict(add_poisson_noise=True,
-                                  add_system_noise=True,
-                                  system_gain=5e-4)
-
-        assert mode in ['bag', 'objects']
-
-        # Collect raw (projector-format) sinograms per sequence so the
-        # interleaving step can work from memory instead of re-reading FITS.
-        seq_sinograms = []
-
-        self.logger.info("Creating Data for Original Virtual Bag ...")
-        self.f_loc['sino_file'] = os.path.join(self.f_loc['sino_dir'],
-                                               'sino_%i_seq_00.fits.gz')
-        self.run_fwd_model(**fwd_model_args)
-        seq_sinograms.append(self._raw_sinograms)
-
-        if mode=='bag':
-
-            if bag_params is None:
-                bag_params = dict(n_seqs=4,
-                                  rotate=True,
-                                  x_tol=4,
-                                  t_tol=3,
-                                  fixed_x=True)
-
-            n_seqs = bag_params['objects']
-
-            for s in range(1, bag_params['n_seqs']):
-
-                self.logger.info("="*80)
-                self.logger.info(f"Simulating Sequence {s}")
-                # the motion translation, rotation parameters
-                x_tol = np.random.choice(range(-bag_params['x_tol'],
-                                                bag_params['x_tol']),
-                                         size=3
-                                         )
-                t_tol = np.random.choice(range(-bag_params['t_tol'],
-                                                bag_params['t_tol']),
-                                         size=3)
-
-                # if no vertical movement is allowed
-                if bag_params['fixed_x']:
-                    x_tol[0] = 0
-                    t_tol[0], t_tol[2] = 0, 0
-
-                self.gt_image_3d = self.gt_image_3d.cpu().numpy()
-                self.gt_image_3d = sptx.rotate(self.gt_image_3d, t_tol[0],
-                                               axes=(0,1)).astype(NP_INT)
-                self.gt_image_3d = sptx.rotate(self.gt_image_3d, t_tol[1],
-                                               axes=(1,2)).astype(NP_INT)
-                self.gt_image_3d = sptx.rotate(self.gt_image_3d, t_tol[2],
-                                               axes=(2, 0)).astype(NP_INT)
-
-                self.gt_image_3d = sptx.shift(self.gt_image_3d,
-                                              x_tol).astype(NP_INT)
-                self.gt_image_3d = torch.from_numpy(self.gt_image_3d).to('cuda')
-
-                self.compton_image_3d = torch.zeros_like(self.gt_image_3d,
-                                                         dtype=T_FLOAT)
-
-                # create compton image for shifted virtual bag
-                for sf_obj in self.sf_obj_list:
-                    self.compton_image_3d = torch.where(
-                        self.gt_image_3d == sf_obj['label'],
-                        torch.Tensor([self.mu.material(sf_obj['material'],
-                                                       'compton')]),
-                        self.compton_image_3d)
-
-                    if sf_obj['lqd_flag']:
-                        self.compton_image_3d = torch.where(
-                            self.gt_image_3d == sf_obj['lqd_param']['lqd_label'],
-                            torch.Tensor([
-                                self.mu.material(sf_obj['lqd_param']['lqd_material'],
-                                'compton')]),
-                            self.compton_image_3d)
-
-                self.f_loc['sino_file'] =  os.path.join(self.f_loc['sino_dir'],
-                                                        f"sino_%i_seq_{s:02d}.fits.gz")
-                self.run_fwd_model(**fwd_model_args)
-                seq_sinograms.append(self._raw_sinograms)
-                self.logger.info("="*80)
-                self.logger.info("="*80)
-
-                del self.compton_image_3d
-                torch.cuda.empty_cache()
-
-        elif mode=='objects':
-
-            if obj_params is None:
-                obj_params = dict(n_seqs=6,
-                                  rotate=True,
-                                  x_tol=6,
-                                  t_tol=5,
-                                  objects=10,
-                                  fixed_x=True)
-
-            obj_labels = [x['label'] for x in self.sf_obj_list
-                          if x['label'] not in [1,2,3]]
-
-            if isinstance(obj_params['objects'], int):
-                obj_params['objects'] = np.random.choice(obj_labels,
-                                                         size=obj_params['objects'])
-            elif isinstance(obj_params['objects'], list):
-                pass
-            else:
-                raise TypeError("Datatype for obj_params['objects'] not recognized!")
-
-            self.gt_image_3d = self.gt_image_3d.cpu().numpy()
-            orig_gt_image = self.gt_image_3d.copy()
-
-            n_seqs = obj_params['n_seqs']
-
-            for s in range(1, obj_params['n_seqs']):
-
-                self.logger.info("="*80)
-                self.logger.info(f"Simulating Sequence {s}")
-                # the motion translation, rotation parameters
-                x_tol = np.random.choice(range(-obj_params['x_tol'],
-                                                obj_params['x_tol']),
-                                         size=3)
-                t_tol = np.random.choice(range(-obj_params['t_tol'],
-                                                obj_params['t_tol']),
-                                         size=3)
-
-                # if no vertical movement is allowed
-                if obj_params['fixed_x']:
-                    x_tol[0] = 0
-                    t_tol[0], t_tol[2] = 0, 0
-
-                masked_gt_image  = orig_gt_image.copy()
-                moving_obj_vol = zeros_like(masked_gt_image)
-
-                for i in obj_params['objects']:
-                    moving_obj_vol[orig_gt_image==i] = i
-                    masked_gt_image[orig_gt_image==i] = 0
-
-                # nz = moving_obj_vol.nonzero()
-
-                moving_obj_vol = sptx.rotate(moving_obj_vol,
-                                             t_tol[0],
-                                             axes=(0,1),
-                                             reshape=False).astype(NP_INT)
-                moving_obj_vol = sptx.rotate(moving_obj_vol,
-                                             t_tol[1],
-                                             axes=(1,2),
-                                             reshape=False).astype(NP_INT)
-                moving_obj_vol = sptx.rotate(moving_obj_vol,
-                                             t_tol[2],
-                                             axes=(2, 0),
-                                             reshape=False).astype(NP_INT)
-
-                moving_obj_vol = sptx.shift(moving_obj_vol,
-                                            x_tol).astype(NP_INT)
-
-                masked_gt_image[moving_obj_vol>0] = moving_obj_vol[moving_obj_vol>0]
-                self.gt_image_3d = torch.from_numpy(masked_gt_image).to('cuda')
-
-                self.compton_image_3d = torch.zeros_like(self.gt_image_3d,
-                                                         dtype=T_FLOAT)
-
-                # create compton image for shifted virtual bag
-                for sf_obj in self.sf_obj_list:
-                    self.compton_image_3d = torch.where(
-                        self.gt_image_3d == sf_obj['label'],
-                        torch.Tensor([self.mu.material(sf_obj['material'],
-                                                       'compton')]),
-                        self.compton_image_3d)
-
-                    if sf_obj['lqd_flag']:
-                        self.compton_image_3d = torch.where(
-                            self.gt_image_3d == sf_obj['lqd_param']['lqd_label'],
-                            torch.Tensor([
-                                self.mu.material(sf_obj['lqd_param']['lqd_material'],
-                                'compton')]),
-                            self.compton_image_3d)
-
-                self.f_loc['sino_file'] =  os.path.join(self.f_loc['sino_dir'],
-                                                        f"sino_%i_seq_{s:02d}.fits.gz")
-                self.run_fwd_model(**fwd_model_args)
-                seq_sinograms.append(self._raw_sinograms)
-                self.logger.info("="*80)
-                self.logger.info("="*80)
-
-                del self.compton_image_3d
-                torch.cuda.empty_cache()
-
-        # Interleave motion-sequence sinograms from in-memory buffers.
-        # Each call to run_fwd_model() stashes raw sinograms in
-        # self._raw_sinograms — collect them per sequence to avoid
-        # re-reading from disk.
-        if self.xray_source_model['num_spectra']==1:
-
-            self.data = zeros((self.scanner.machine_geometry['det_row_count'],
-                               self.scanner.recon_geometry['n_views'],
-                               self.scanner.machine_geometry['det_col_count']))
-
-            for s, raw_sinos in enumerate(seq_sinograms):
-                self.data[:, s::n_seqs, :] = raw_sinos[0][:, s::n_seqs, :]
-
-            self.f_loc['sino_file'] = os.path.join(self.f_loc['sino_dir'],
-                                                    'sino_%i.fits.gz')
-            self._save_output(self.f_loc['sino_file'] % 1,
-                           self.data)
-
-            self.data = moveaxis(self.data, -1, 0)
-            self.data = self.data[:, :, ::-1]
-
-        elif self.xray_source_model['num_spectra']==2:
-
-            self.data1 = zeros((self.scanner.machine_geometry['det_row_count'],
-                                self.scanner.machine_geometry['n_views'],
-                                self.scanner.machine_geometry['det_col_count']))
-            self.data2 = zeros((self.scanner.machine_geometry['det_row_count'],
-                                self.scanner.machine_geometry['n_views'],
-                                self.scanner.machine_geometry['det_col_count']))
-
-            for s, raw_sinos in enumerate(seq_sinograms):
-                self.data1[:, s::n_seqs, :] = raw_sinos[0][:, s::n_seqs, :]
-                self.data2[:, s::n_seqs, :] = raw_sinos[1][:, s::n_seqs, :]
-
-            self.f_loc['sino_file'] = os.path.join(self.f_loc['sino_dir'],
-                                                    'sino_%i.fits.gz')
-            self._save_output(self.f_loc['sino_file'] % 1, self.data1)
-
-            self.data1 = moveaxis(self.data1, -1, 0)
-            self.data1 = self.data1[:, :, ::-1]
-
-            self._save_output(self.f_loc['sino_file'] % 2, self.data2)
-
-            self.data2 = moveaxis(self.data2, -1, 0)
-            self.data2 = self.data2[:, :, ::-1]
-    # -------------------------------------------------------------------------
 
     def run_decomposer(self,
                        type='cdm',
@@ -1722,7 +1282,6 @@ class DEBISimPipeline(object):
 
     def run_reconstructor(self,
                           img_type='HU',
-                          recon='fbp',
                           plot_stats=True,
                           fname=None):
         """
@@ -1732,14 +1291,9 @@ class DEBISimPipeline(object):
         initialize the ScannerTemplate class.
 
         :param img_type:    select the image unit: {'HU' | 'MHU' | 'LAC'}
-        :param recon:       select reconstruction algo: {'sirt' | 'fbp'}
         :return:
         ------------------------------------------------------------------------
         """
-
-        # reconstruct images from the sinograms
-        if recon != 'fbp':
-            self.scanner.update_recon_algo(recon)
 
         # The energy loop stores sinograms in self.scale units (mm⁻¹
         # when self.scale=0.1) for noise model compatibility.
@@ -1790,26 +1344,20 @@ class DEBISimPipeline(object):
 
         if self.xray_source_model['num_spectra']==2:
             sino1_corrected = _apply_bhc(self.data1, 0)
-            image_1 = self.scanner.reconstruct_data(
-                sino1_corrected,
-                full_range=True, append_air_turns=True)
+            image_1 = self.scanner.reconstruct_data(sino1_corrected)
             del sino1_corrected
 
             self.logger.info("Reconstructed LAC Image 1 ...")
 
             sino2_corrected = _apply_bhc(self.data2, 1)
-            image_2 = self.scanner.reconstruct_data(
-                sino2_corrected,
-                full_range=True, append_air_turns=True)
+            image_2 = self.scanner.reconstruct_data(sino2_corrected)
             del sino2_corrected
             self.logger.info("Reconstructed LAC Image 2 ...")
 
             del self.data1, self.data2
         elif self.xray_source_model['num_spectra']==1:
             sino_corrected = _apply_bhc(self.data, 0)
-            image_1 = self.scanner.reconstruct_data(
-                sino_corrected,
-                full_range=True, append_air_turns=True)
+            image_1 = self.scanner.reconstruct_data(sino_corrected)
             del sino_corrected
             self.logger.info("Reconstructed LAC Image ...")
             del self.data
@@ -1818,12 +1366,10 @@ class DEBISimPipeline(object):
 
         if self.DECOMPOSER_FLAG:
 
-            image_c = self.scanner.reconstruct_data(self.sino_c, full_range=True,
-                                               append_air_turns=True)
+            image_c = self.scanner.reconstruct_data(self.sino_c)
             self.logger.info("Reconstructed Compton Image ...")
 
-            image_pe = self.scanner.reconstruct_data(self.sino_pe, full_range=True,
-                                                append_air_turns=True)
+            image_pe = self.scanner.reconstruct_data(self.sino_pe)
             self.logger.info("Reconstructed PE Image ...")
 
             if self.decomposer_type in ['cdm', 'lutd']:
@@ -1878,16 +1424,10 @@ class DEBISimPipeline(object):
 
             if self.xray_source_model['num_spectra'] == 2:
 
-                if self.scanner.machine_geometry['scanner_name'] in (
-                        'default_parallelbeam', 'parallel_custom'):
-                    # FBP returns (n_slices, im_x, im_y) — reorder to
-                    # (im_x, im_y, n_slices) to match GT volume layout.
-                    # No flip — axis orientation must match GT labels for
-                    # correct HU statistics and DICOM ROI alignment.
-                    image_1 = np.ascontiguousarray(
-                        moveaxis(image_1, 0, -1))
-                    image_2 = np.ascontiguousarray(
-                        moveaxis(image_2, 0, -1))
+                # FBP returns (n_slices, im_x, im_y) — reorder to
+                # (im_x, im_y, n_slices) to match GT volume layout.
+                image_1 = np.ascontiguousarray(moveaxis(image_1, 0, -1))
+                image_2 = np.ascontiguousarray(moveaxis(image_2, 0, -1))
 
                 image_1 *= scale
                 image_1 = (image_1 - mu_w['lac_1']) / mu_w['lac_1'] * 1000 + offset
@@ -1917,10 +1457,7 @@ class DEBISimPipeline(object):
                 image_1 = (image_1 - mu_w['lac_1']) / mu_w['lac_1'] * 1000 + offset
                 image_1 = clip(image_1, cmin, cmax).astype(STORAGE_DTYPE)
 
-                if self.scanner.machine_geometry['scanner_name'] in (
-                        'default_parallelbeam', 'parallel_custom'):
-                    image_1 = np.ascontiguousarray(
-                        moveaxis(image_1, 0, -1))
+                image_1 = np.ascontiguousarray(moveaxis(image_1, 0, -1))
 
                 out_fname = os.path.join(self.f_loc['image_dir'],
                                          self.f_loc['img_file']%1)
@@ -1931,14 +1468,9 @@ class DEBISimPipeline(object):
                 self._recon_images_cache = [image_1]
 
             if self.DECOMPOSER_FLAG:
-                if self.scanner.machine_geometry['scanner_name'] in (
-                        'default_parallelbeam', 'parallel_custom'):
-                    image_c = np.ascontiguousarray(
-                        moveaxis(image_c, 0, -1))
-                    image_pe = np.ascontiguousarray(
-                        moveaxis(image_pe, 0, -1))
-                    image_z = np.ascontiguousarray(
-                        moveaxis(image_z, 0, -1))
+                image_c = np.ascontiguousarray(moveaxis(image_c, 0, -1))
+                image_pe = np.ascontiguousarray(moveaxis(image_pe, 0, -1))
+                image_z = np.ascontiguousarray(moveaxis(image_z, 0, -1))
 
                 # Compton and PE images are basis decomposition outputs —
                 # they are NOT in LAC units, so the HU formula does not
@@ -2118,6 +1650,38 @@ class DEBISimPipeline(object):
             self.logger.info("DICOM output saved to %s" % dicom_dir)
     # --------------------------------------------------------------------------
 
+    def _material_property_image(self, prop):
+        """
+        ------------------------------------------------------------------------
+        Voxel image of a material property, looked up through the ground
+        truth label volume (container liquids included). Voxels whose label
+        belongs to no object are 0.
+
+        :param prop:    property key in the material database, e.g. 'compton',
+                        'pe', 'z', 'lac_1'
+        :return:        float tensor shaped like self.gt_image_3d
+        ------------------------------------------------------------------------
+        """
+
+        labelled = []
+        for sf_obj in self.sf_obj_list:
+            labelled.append((int(sf_obj['label']), sf_obj['material']))
+            if sf_obj.get('lqd_flag') and sf_obj.get('lqd_param'):
+                labelled.append((int(sf_obj['lqd_param']['lqd_label']),
+                                 sf_obj['lqd_param']['lqd_material']))
+
+        n_labels = int(self.gt_image_3d.max().item()) + 1
+        for label, _ in labelled:
+            n_labels = builtins.max(n_labels, label + 1)
+
+        lut = torch.zeros(n_labels, dtype=T_FLOAT,
+                          device=self.gt_image_3d.device)
+        for label, material in labelled:
+            lut[label] = self.mu.material(material, prop)
+
+        return lut[self.gt_image_3d.long()]
+    # --------------------------------------------------------------------------
+
     def save_dect_ground_truth_images(self, images=['gt']):
         """
         ------------------------------------------------------------------------
@@ -2144,118 +1708,14 @@ class DEBISimPipeline(object):
 
 
 
-        if 'pe' in images:
-            pe_image_file = os.path.join(self.f_loc['gt_dir'],
-                                         'gt_pe_image.fits.gz')
-
-            pe_image_3d = torch.zeros_like(self.gt_image_3d).to(T_FLOAT)
-
-            for sf_obj in self.sf_obj_list:
-                pe_image_3d = torch.where(self.gt_image_3d == sf_obj['label'],
-                                          torch.Tensor([self.mu.material(sf_obj['material'],
-                                                                         'pe')]),
-                                          pe_image_3d)
-
-                if sf_obj['lqd_flag']:
-                    lac_1_image_3d = torch.where(self.gt_image_3d == sf_obj['lqd_param']['lqd_label'],
-                                                 torch.Tensor([self.mu.material(sf_obj['lqd_param'][
-                                                                                    'lqd_material'],
-                                                                                'pe')]),
-                                                 pe_image_3d)
-
-            self._save_output(pe_image_file, pe_image_3d.cpu().numpy())
-            del pe_image_3d
-
-
-        if 'zeff' in images:
-            zeff_image_file = os.path.join(self.f_loc['gt_dir'],
-                                           'gt_zeff_image.fits.gz')
-
-            zeff_image_3d = torch.zeros_like(self.gt_image_3d).to(T_FLOAT)
-
-            for sf_obj in self.sf_obj_list:
-                zeff_image_3d = torch.where(self.gt_image_3d == sf_obj['label'],
-                                            torch.Tensor([self.mu.material(sf_obj['material'],
-                                                                           'z')]),
-                                            zeff_image_3d)
-
-                if sf_obj['lqd_flag']:
-                    lac_1_image_3d = torch.where(self.gt_image_3d == sf_obj['lqd_param']['lqd_label'],
-                                                 torch.Tensor([self.mu.material(sf_obj['lqd_param'][
-                                                                                    'lqd_material'],
-                                                                                'z')]),
-                                                 zeff_image_3d)
-
-            self._save_output(zeff_image_file, zeff_image_3d.cpu().numpy())
-            del zeff_image_3d
-
-
-        if 'lac' in images:
-            lac_image_file = os.path.join(self.f_loc['gt_dir'],
-                                            'gt_lac_image.fits.gz')
-
-            lac_image_3d = torch.zeros_like(self.gt_image_3d).to(T_FLOAT)
-
-            for sf_obj in self.sf_obj_list:
-                lac_image_3d = torch.where(self.gt_image_3d == sf_obj['label'],
-                                             torch.Tensor([self.mu.material(sf_obj['material'],
-                                                                            'lac')]),
-                                             lac_image_3d)
-
-                if sf_obj['lqd_flag']:
-                    lac_1_image_3d = torch.where(self.gt_image_3d == sf_obj['lqd_param']['lqd_label'],
-                                                 torch.Tensor([self.mu.material(sf_obj['lqd_param']['lqd_material'],
-                                                                                'lac')]),
-                                                 lac_1_image_3d)
-
-            self._save_output(lac_image_file, lac_image_3d.cpu().numpy())
-            del lac_image_3d
-
-
-        if 'lac_1' in images:
-            lac_1_image_file = os.path.join(self.f_loc['gt_dir'],
-                                            'gt_lac_1_image.fits.gz')
-
-            lac_1_image_3d = torch.zeros_like(self.gt_image_3d).to(T_FLOAT)
-
-            for sf_obj in self.sf_obj_list:
-                lac_1_image_3d = torch.where(self.gt_image_3d == sf_obj['label'],
-                                             torch.Tensor([self.mu.material(sf_obj['material'],
-                                                                            'lac_1')]),
-                                             lac_1_image_3d)
-
-                if sf_obj['lqd_flag']:
-                    lac_1_image_3d = torch.where(self.gt_image_3d == sf_obj['lqd_param']['lqd_label'],
-                                                 torch.Tensor([self.mu.material(sf_obj['lqd_param'][
-                                                                                    'lqd_material'],
-                                                                                'lac_1')]),
-                                                 lac_1_image_3d)
-
-            self._save_output(lac_1_image_file, lac_1_image_3d.cpu().numpy())
-            del lac_1_image_3d
-
-
-        if 'lac_2' in images:
-            lac_2_image_file = os.path.join(self.f_loc['gt_dir'],
-                                            'gt_lac_2_image.fits.gz')
-
-            lac_2_image_3d = torch.zeros_like(self.gt_image_3d).to(T_FLOAT)
-
-            for sf_obj in self.sf_obj_list:
-                lac_2_image_3d = torch.where(self.gt_image_3d == sf_obj['label'],
-                                             torch.Tensor([self.mu.material(sf_obj['material'],
-                                                                            'lac_2')]),
-                                             lac_2_image_3d)
-
-                if sf_obj['lqd_flag']:
-                    lac_1_image_3d = torch.where(self.gt_image_3d == sf_obj['lqd_param']['lqd_label'],
-                                                 torch.Tensor([self.mu.material(sf_obj['lqd_param'][
-                                                                                    'lqd_material'],
-                                                                                'lac_2')]),
-                                                 lac_2_image_3d)
-
-            self._save_output(lac_2_image_file, lac_2_image_3d.cpu().numpy())
-            del lac_2_image_3d
+        # ground truth image name -> property key in the material database
+        for name, prop in (('pe', 'pe'), ('zeff', 'z'), ('lac', 'lac'),
+                           ('lac_1', 'lac_1'), ('lac_2', 'lac_2')):
+            if name in images:
+                self._save_output(
+                    os.path.join(self.f_loc['gt_dir'],
+                                 'gt_%s_image.fits.gz' % name),
+                    self._material_property_image(prop).cpu().numpy())
 
 
         torch.cuda.empty_cache()   # single cleanup after all GT images saved

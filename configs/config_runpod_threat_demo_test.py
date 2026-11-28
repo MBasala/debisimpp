@@ -21,7 +21,11 @@
 #       --num_bags 1 \
 #       --compress_dicom
 
-from lib.__init__ import *
+import os
+
+from lib import (SPECTRA_DIR, STL_BAGS_DIR, STL_FIREARMS_DIR, STL_SHARP_DIR,
+                 STL_EXPLOSIVES_DIR, STL_OTHER_THREATS_DIR, STL_FILLERS_DIR,
+                 STL_LIQUID_CONTAINERS_DIR)
 from lib.forward_model.scanner_template import create_parallel_scanner
 from lib.misc.stl_loader import discover_pool
 
@@ -111,7 +115,6 @@ stl_pool_config = dict(
         liquid_materials=lqd_list,
         liquid_material_pdf=liquid_pdf,
     ),
-    mm_per_voxel=1.0,                   # matches scanner pixel_size_mm
     mesh_units='m',                      # STL files are in meters
 )
 
@@ -152,6 +155,5 @@ params['decomposer_args']   = cdm_args
 params['recon_args']        = None
 params['images_to_save']    = ['gt', 'lac_1', 'lac_2', 'compton', 'pe', 'zeff']
 params['decomposer']        = decomp_method
-params['slicewise']         = False
 params['dicom_output']      = True       # generate DICOM CT + RT-Struct
 params['compress_dicom']    = True       # compress to dicom.zip

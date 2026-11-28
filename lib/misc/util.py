@@ -1,4 +1,3 @@
-import builtins
 import sys
 import io
 import subprocess
@@ -7,7 +6,6 @@ import time as _time
 import atexit as _atexit
 
 import numpy as np
-from numpy import *  # noqa: F401,F403 - intentional wildcard re-export
 from numpy.linalg import eigh
 
 import os, pickle, pydicom, logging, logging.handlers
@@ -23,7 +21,6 @@ from pydicom import uid
 from skimage.measure import regionprops
 from skimage.transform import rescale
 
-from lib.__init__ import *
 from sys import stdout as stdout
 from PIL import Image
 
@@ -642,7 +639,7 @@ class MonolithicArchive:
                 cpu = os.cpu_count() or 4
             except Exception:
                 cpu = 4
-            serializer_workers = builtins.max(2, builtins.min(4, cpu // 2))
+            serializer_workers = max(2, min(4, cpu // 2))
         self._n_serializers = serializer_workers
 
         # Writer thread
@@ -705,7 +702,7 @@ class MonolithicArchive:
         """
         arrays_copy = {k: np.array(v, copy=True, order='C')
                        for k, v in arrays.items()}
-        est = builtins.sum(a.nbytes for a in arrays_copy.values()) \
+        est = sum(a.nbytes for a in arrays_copy.values()) \
             if arrays_copy else 0
         self._submit(arcname, 'npz', arrays_copy, estimated_bytes=est)
 
@@ -759,7 +756,7 @@ class MonolithicArchive:
         """Estimate bytes still in flight (not yet written to disk)."""
         with self._written_lock:
             written = self._written_count[0]
-        pending = builtins.max(0, self._enqueued_count - written)
+        pending = max(0, self._enqueued_count - written)
         if self._enqueued_count == 0:
             return 0
         avg_size = self._total_enqueued_bytes / self._enqueued_count

@@ -17,7 +17,7 @@ __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
 __status__    = "Prototype"
 # ------------------------------------------------------------------------------
 
-from lib.__init__ import RAMLAK_FILTER_FILE
+from lib import RAMLAK_FILTER_FILE
 
 # ==============================================================================
 # Dictionary for Machine Geometry
@@ -49,13 +49,6 @@ recon_params['slice_thickness'] = 1.0
 recon_params['image_dims']      = (512, 512, 350)
 
 recon_params['ramlak']    = RAMLAK_FILTER_FILE
-recon_params['img_scale'] = 1./ machine_geometry['det_spacing_y']
-
-#TODO: Crtical recheck this value for Dual Energy CT - will change with X-ray spectrum
-
-recon_params['mu_w'] =  dict(lac_1=0.155,
-                             lac_2=0.133,
-                             compton=0.163,
-                             pe=5058.233,
-                             z=7.42,
-                             density=1.000)
+# ASTRA FBP returns LAC directly; water LAC is computed from the spectra.
+recon_params['img_scale'] = 1.0
+recon_params['mu_w']      = None

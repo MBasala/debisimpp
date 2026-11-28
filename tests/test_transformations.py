@@ -201,56 +201,6 @@ class TestBeerLambertTransform:
 
 
 # ===========================================================================
-# 4. Sinogram Axis Reordering
-# ===========================================================================
-
-class TestSinogramAxisReordering:
-    """Test the moveaxis/flip chain between pipeline stages."""
-
-    def test_fwd_model_to_decomposer_reorder(self):
-        """Forward model output (det_rows, n_views, det_cols) →
-        decomposer input (det_cols, det_rows, n_views) via
-        moveaxis(-1, 0) + [:,:,::-1]."""
-        sino = np.arange(24).reshape(2, 3, 4)  # (det_rows=2, n_views=3, det_cols=4)
-        reordered = np.moveaxis(sino, -1, 0)[:, :, ::-1]
-        assert reordered.shape == (4, 2, 3)
-
-    def test_flip_reverses_view_order(self):
-        """The [:,:,::-1] flip reverses the view dimension."""
-        sino = np.arange(12).reshape(1, 3, 4)
-        reordered = np.moveaxis(sino, -1, 0)  # (4, 1, 3)
-        flipped = reordered[:, :, ::-1]
-        # Last axis reversed
-        np.testing.assert_array_equal(flipped[0, 0, :], reordered[0, 0, ::-1])
-
-    def test_recon_input_shape(self):
-        """Reconstructor expects (det_cols, det_rows, n_views) after
-        the moveaxis(-1, 0) + flip chain."""
-        det_rows, n_views, det_cols = 64, 360, 256
-        sino_fwd = np.zeros((det_rows, n_views, det_cols))
-        sino_recon = np.moveaxis(sino_fwd, -1, 0)[:, :, ::-1]
-        assert sino_recon.shape == (det_cols, det_rows, n_views)
-
-    def test_recon_internal_transpose(self):
-        """Inside _run_fbp_parallel_beam, transpose(sino, (1,2,0))
-        converts (det_cols, det_rows, n_views) → (det_rows, n_views, det_cols)."""
-        sino = np.zeros((256, 64, 360))  # (det_cols, det_rows, n_views)
-        transposed = np.transpose(sino, (1, 2, 0))
-        assert transposed.shape == (64, 360, 256)  # (det_rows, n_views, det_cols)
-
-    def test_full_axis_chain_preserves_data(self):
-        """Full chain: fwd → moveaxis+flip → transpose should not lose data."""
-        rng = np.random.default_rng(42)
-        sino_fwd = rng.random((4, 10, 8))  # (det_rows, n_views, det_cols)
-        # Pipeline chain
-        sino_decomp = np.moveaxis(sino_fwd, -1, 0)[:, :, ::-1]  # (8, 4, 10) flipped
-        # FBP internal
-        sino_fbp = np.transpose(sino_decomp, (1, 2, 0))  # (4, 10, 8) = back to original dims
-        # After flip+transpose, data is flipped along views but shape restored
-        assert sino_fbp.shape == (4, 10, 8)
-
-
-# ===========================================================================
 # 5. Ram-Lak Filter
 # ===========================================================================
 
@@ -300,7 +250,7 @@ class TestFBPReconstruction:
         """Reconstruct should produce the correct volume shape."""
         sino = small_scanner.run_fwd_projector(unit_sphere_volume)
         # Apply pipeline axis reorder
-        sino_recon = np.moveaxis(sino, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sino, -1, 0)
         rec = small_scanner.reconstruct_data(sino_recon)
         img_dims = small_scanner.recon_params['image_dims']
         # FBP output shape depends on implementation
@@ -320,7 +270,7 @@ class TestFBPReconstruction:
     def test_reconstruction_nonnegative_interior(self, small_scanner, unit_sphere_volume):
         """Interior of reconstructed sphere should be non-negative."""
         sino = small_scanner.run_fwd_projector(unit_sphere_volume)
-        sino_recon = np.moveaxis(sino, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sino, -1, 0)
         rec = small_scanner.reconstruct_data(sino_recon)
         # Center region should be positive (where the sphere is)
         cx, cy = rec.shape[0] // 2, rec.shape[1] // 2
@@ -475,7 +425,7 @@ class TestRoundtripConsistency:
         # Forward project
         sino = small_scanner.run_fwd_projector(unit_sphere_volume)
         # Reorder for reconstructor
-        sino_recon = np.moveaxis(sino, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sino, -1, 0)
         # Reconstruct
         rec = small_scanner.reconstruct_data(sino_recon)
         # The center should be brighter than the corner
@@ -490,7 +440,7 @@ class TestRoundtripConsistency:
         """Reconstructed LAC in sphere interior should be within
         an order of magnitude of input LAC (0.2)."""
         sino = small_scanner.run_fwd_projector(unit_sphere_volume)
-        sino_recon = np.moveaxis(sino, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sino, -1, 0)
         rec = small_scanner.reconstruct_data(sino_recon)
         cx, cy, cz = rec.shape[0] // 2, rec.shape[1] // 2, rec.shape[2] // 2
         center_lac = rec[cx, cy, cz]
@@ -728,7 +678,7 @@ class TestReconstructionAnalytical:
         """
         vol, input_lac, radius = recon_phantom
         sino = recon_scanner.run_fwd_projector(vol)
-        sino_recon = np.moveaxis(sino, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sino, -1, 0)
         rec = recon_scanner.reconstruct_data(sino_recon)
 
         cx, cy = rec.shape[-2] // 2, rec.shape[-1] // 2
@@ -760,7 +710,7 @@ class TestReconstructionAnalytical:
         """Region outside the cylinder should reconstruct to ~0 LAC."""
         vol, input_lac, radius = recon_phantom
         sino = recon_scanner.run_fwd_projector(vol)
-        sino_recon = np.moveaxis(sino, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sino, -1, 0)
         rec = recon_scanner.reconstruct_data(sino_recon)
 
         corner_val = self._sample_corner(rec)

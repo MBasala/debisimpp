@@ -95,10 +95,15 @@ sf_list                     - the input shape list
 """
 
 
+import time
+
+import numpy as np
+from numpy import (arccos, arcsin, array, asarray, deg2rad, floor, isnan,
+                   linalg, ones, rad2deg, square, tan, uint16, zeros)
 from skimage.draw import disk
 import scipy.ndimage as sptx
 from typing import Optional
-from lib.forward_model.mu_database_handler import *
+from lib.forward_model.mu_database_handler import MuDatabaseHandler
 import torch
 
 
@@ -291,7 +296,7 @@ class ImageVoxelizer3D(object):
         t   =   arccos((ctr2[2]-ctr1[2])/dist)
         mask = sptx.rotate(ref_image,   rad2deg(t), axes=(2, 0), order=0)
 
-        diff = abs(ctr2-ctr1)
+        diff = np.abs(ctr2-ctr1)
         if diff[0]<0.01 and diff[1]<0.01:
             pass
         elif diff[0]<0.01 and diff[1]>0.01:
@@ -373,7 +378,7 @@ class ImageVoxelizer3D(object):
 
         mask = sptx.rotate(ref_image,   rad2deg(t), axes=(2, 0), order=0)
 
-        diff = abs(ctr2-ctr1)
+        diff = np.abs(ctr2-ctr1)
         if diff[0]<0.01 and diff[1]<0.01:
             pass
         elif diff[0]<0.01 and diff[1]>0.01:

@@ -8,17 +8,16 @@ Each step is tested independently against analytical expectations, then
 the full chain is tested end-to-end to catch normalization errors like
 the self.scale=0.1 / img_scale mismatch.
 
-The energy loop implements:
+The energy loop implements an energy-integrating detector:
     For each keV e:
         ref_image = LAC_LUT[material_index, e]           # voxel LAC at energy e
         proj = forward_project(ref_image)                  # line integral
-        curr = exp(-proj) * (pc * spectrum[e] * gain * e)  # Beer-Lambert + dosage
-        curr = poisson(curr)                                # quantum noise
-        curr += gaussian_noise * shot_gain                  # electronic noise
-        buffer += curr                                      # accumulate
-        pc_sum += scale
+        counts = poisson(pc * spectrum[e] * exp(-proj))    # quantum noise
+        signal += counts * e                                # energy weighting
+        flat += pc * spectrum[e] * e
 
-    sinogram = -log(buffer) + log(pc_sum)                   # log-attenuation
+    signal += gaussian_noise * sigma_e * mean_energy        # electronic noise
+    sinogram = -log(signal) + log(flat)                     # log-attenuation
 """
 
 import os
@@ -89,32 +88,6 @@ class TestLACLUT:
         assert expected_lac_60 < 1.0, \
             f"Water LAC at 60 keV should be <1.0, got {expected_lac_60:.4f}"
 
-    def test_scale_factor_corrupts_lac(self):
-        """If self.scale=0.1 is applied to mu_curve, the LUT values are
-        10× too small. This is the root cause of the HU calibration error.
-
-        Expected: mu_curve[e] = mu[e] * density
-        Actual:   mu_curve[e] = mu[e] * density * 0.1   ← BUG
-        """
-        from lib.forward_model.mu_database_handler import MuDatabaseHandler
-        mu = MuDatabaseHandler()
-        water = mu.material('water')
-        mu_arr = water['mu']
-        density = float(water['density'])
-
-        correct_lac_60 = mu_arr[50] * density
-        wrong_lac_60 = mu_arr[50] * density * 0.1  # self.scale = 0.1
-
-        # The wrong value is 10× smaller
-        assert abs(wrong_lac_60 / correct_lac_60 - 0.1) < 1e-10
-
-        # This means the forward projection produces sinograms 10× too small
-        # and reconstruction gives LAC values 10× too small.
-        # HU = (lac*0.1 - mu_w) / mu_w * 1000 ≈ -900 for water
-        hu_wrong = (correct_lac_60 * 0.1 - correct_lac_60) / correct_lac_60 * 1000
-        assert hu_wrong == -900.0, \
-            f"Water HU with scale=0.1 should be -900, got {hu_wrong}"
-
     def test_lut_shape_matches_materials_and_energies(self):
         """LUT should be (n_materials, n_keV) with no extra dimensions."""
         n_mats = 5
@@ -179,20 +152,6 @@ class TestBeerLambertChain:
         expected = np.array([1e5, 1e5 * np.exp(-0.5),
                              1e5 * np.exp(-1.0), 1e5 * np.exp(-2.0)])
         np.testing.assert_allclose(curr, expected, rtol=1e-6)
-
-    def test_scale_formula(self):
-        """scale = pc × spectrum[e-10] × system_gain × e.
-
-        At 60 keV with pc=1e5, spectrum=0.01, gain=2.5e-3:
-        scale = 1e5 × 0.01 × 2.5e-3 × 60 = 150
-        """
-        pc = 1e5
-        spectrum_val = 0.01
-        system_gain = 2.5e-3
-        e = 60
-        scale = pc * spectrum_val * system_gain * e
-        expected = 150.0
-        assert abs(scale - expected) < 1e-10
 
     def test_neg_exp_mul_chain_torch(self):
         """Verify torch in-place ops produce same result as numpy."""
@@ -488,7 +447,7 @@ class TestEndToEndSinogramChain:
         sinogram = buffer.cpu().numpy()
 
         # Reconstruct
-        sino_recon = np.moveaxis(sinogram, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sinogram, -1, 0)
         rec = test_scanner.reconstruct_data(sino_recon)
 
         # Sample interior
@@ -544,7 +503,7 @@ class TestEndToEndSinogramChain:
         sinogram = buffer.cpu().numpy()
 
         # Reconstruct (with img_scale=1.0, no compensation)
-        sino_recon = np.moveaxis(sinogram, -1, 0)[:, :, ::-1]
+        sino_recon = np.moveaxis(sinogram, -1, 0)
         rec = test_scanner.reconstruct_data(sino_recon)
 
         if rec.shape[0] < rec.shape[1]:
@@ -567,3 +526,47 @@ class TestEndToEndSinogramChain:
         hu = (measured - mu_w) / mu_w * 1000
         print(f"  Water HU:     {hu:.0f} (expected ~-900)")
         assert hu < -800, f"Bug should produce HU < -800, got {hu:.0f}"
+
+
+# ===========================================================================
+# Detector noise model (energy-integrating detector)
+# ===========================================================================
+
+class TestDetectorNoiseModel:
+    """Quantum noise is Poisson in photon counts whatever the photon energy;
+    electronic noise and the starvation floor are expressed in photons."""
+
+    N_PIX = 200_000
+
+    def _sinogram(self, n_photons, energy_kev, electronic_noise_std=0.0,
+                  line_integral=0.0):
+        from src.debisim_pipeline import (accumulate_energy_bin,
+                                          signal_to_sinogram)
+        torch.manual_seed(0)
+        signal = torch.zeros(self.N_PIX, dtype=torch.float32, device='cpu')
+        line_integrals = torch.full((self.N_PIX,), line_integral,
+                                    dtype=torch.float32, device='cpu')
+        accumulate_energy_bin(signal, line_integrals, n_photons, energy_kev,
+                              add_poisson_noise=True)
+        return signal_to_sinogram(signal, n_photons * energy_kev, energy_kev,
+                                  electronic_noise_std).numpy()
+
+    @pytest.mark.parametrize("energy_kev", [20.0, 150.0])
+    def test_quantum_noise_is_set_by_photon_count(self, energy_kev):
+        n_photons = 1e4
+        sino = self._sinogram(n_photons, energy_kev)
+        assert abs(sino.mean()) < 1e-3
+        np.testing.assert_allclose(sino.std(), 1 / np.sqrt(n_photons),
+                                   rtol=0.02)
+
+    def test_electronic_noise_adds_in_quadrature(self):
+        n_photons, sigma_e = 1e4, 50.0
+        sino = self._sinogram(n_photons, 60.0, electronic_noise_std=sigma_e)
+        expected = np.sqrt(n_photons + sigma_e ** 2) / n_photons
+        np.testing.assert_allclose(sino.std(), expected, rtol=0.02)
+
+    @pytest.mark.parametrize("energy_kev", [20.0, 150.0])
+    def test_starved_ray_saturates_at_log_photon_count(self, energy_kev):
+        n_photons = 1e4
+        sino = self._sinogram(n_photons, energy_kev, line_integral=50.0)
+        np.testing.assert_allclose(sino, np.log(n_photons), rtol=1e-5)

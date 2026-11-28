@@ -50,15 +50,22 @@ decomposition algorithm within the DebiSim framework.
 -------------------------------------------------------------------------------
 """
 
+import os, sys, time
+
+import astra
+import numpy as np
+from numpy import (array, deg2rad, dot, exp, linspace, loadtxt, log, maximum,
+                   ones, outer, pi, sqrt, zeros)
+from numpy.random import poisson
+import scipy.sparse as sp
+import skimage.transform as tr
+from skimage import draw as dr
 from tabulate import tabulate
 import torch
 
-import warnings
-warnings.filterwarnings('ignore')
-
-from lib.misc.fdlib import *
-from lib.misc.ctlib import *
-from lib.misc.util  import *
+from lib.misc.fdlib import radon_transpose, wrapped_astra_projector
+from lib.misc.ctlib import klein_nishina, photoelectric
+from lib.misc.util  import Logger
 
 
 class DEDecomposer(object):
@@ -103,8 +110,6 @@ class DEDecomposer(object):
     __init__                        - Constructor
     _load_spectra                   - Load the Dual Energy Spectra
     _compute_auxiliary_spectra      - Calculate differential spectra for Jacobian
-    _effective_atomic_number        - get effective atomic number from Compton/PE
-                                      values
     view_dect_specs                 - View DE Specifications
     view_opt_specs                  - View Optimization Specs
 
@@ -315,9 +320,27 @@ class DEDecomposer(object):
         -----------------------------------------------------------------------
         """
 
-        self.spctrm_l = loadtxt(self.spctr_l_fname)
-        self.spctrm_h = loadtxt(self.spctr_h_fname)
+        self.spctrm_l = self._detected_spectrum(self.spctr_l_fname)
+        self.spctrm_h = self._detected_spectrum(self.spctr_h_fname)
         self._compute_auxiliary_spectra()
+    # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _detected_spectrum(fname):
+        """
+        -----------------------------------------------------------------------
+        Load a (keV, photon fraction) spectrum file and weight it by photon
+        energy: the simulated detector is energy integrating, so a photon
+        contributes its energy to the measured signal.
+
+        :return: array of (keV, normalized detected-energy fraction)
+        -----------------------------------------------------------------------
+        """
+
+        spctrm = loadtxt(fname)
+        spctrm[:, 1] *= spctrm[:, 0]
+        spctrm[:, 1] /= spctrm[:, 1].sum()
+        return spctrm
     # -------------------------------------------------------------------------
 
     def _compute_auxiliary_spectra(self):
@@ -344,29 +367,6 @@ class DEDecomposer(object):
 
         # Invalidate GPU tensor cache so it's rebuilt with new bases
         self._gpu_cache = None
-    # -------------------------------------------------------------------------
-
-    def _effective_atomic_number(self, img_p, img_c):
-        """
-        ------------------------------------------------------------------------
-        Generate Z_eff image
-
-        :param  img_p - photoelectric image
-        :param  img_c - compton image
-        :return img_z - Z_eff image
-        ------------------------------------------------------------------------
-        """
-
-        # Kp adjusted for normalized PE basis: PE(e) = (E_ref/e)^3
-        E_ref = 60.0
-        n = 3.5
-        Kp = (1.0 / 2.501) * E_ref ** (3.0 / n)
-        img_p = maximum(img_p, 0)
-        img_c = maximum(img_c, 0)
-        img_z = zeros(img_c.shape)
-        nz = img_c.nonzero()
-        img_z[nz] = Kp * (img_p[nz] / img_c[nz]) ** (1 / n)
-        return img_z
     # -------------------------------------------------------------------------
 
     def view_dect_specs(self):
@@ -796,7 +796,7 @@ class DEDecomposer(object):
         hp = dlmbdh_dAp ** 2 / lmbd_h + dlmbdl_dAp ** 2 / lmbd_l
         lc = dlmbdh_dAc ** 2 / lmbd_h + dlmbdl_dAc ** 2 / lmbd_l
         hc = lp = dlmbdh_dAp * dlmbdh_dAc / lmbd_h + dlmbdl_dAp * dlmbdl_dAc / lmbd_l
-        H_det = abs(hp * lc - hc * lp)
+        H_det = np.abs(hp * lc - hc * lp)
         sig_Ap = sqrt(lc / H_det)
         sig_Ac = sqrt(hp / H_det)
         return sig_Ac, sig_Ap

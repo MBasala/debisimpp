@@ -11,15 +11,17 @@
 #   C5  rdx_water    — RDX/water slurry 50/50 wt% (Z≈7.32, ρ=1.29 g/cm³)
 #
 # Scanner: 1 mm pixels, 512 mm gantry, 720 views, 64 slices.
-# Cylinders are 30 voxels (30 mm) diameter; centred in the volume.
+# Cylinders are 30 mm (30 voxels) in diameter; centred in the volume.
 #
 # Outputs:
 #   save_sino=True            → sinograms (FITS)
 #   images_to_save            → gt, lac_1, lac_2, compton, pe, zeff
 #   dicom_output=True         → DICOM CT series + RT-Struct per cylinder
-#   compress_dicom=True       → single .tar.gz archive
+#   compress_dicom=True       → single dicom.zip archive
 
-from lib.__init__ import *
+import os
+
+from lib import SPECTRA_DIR
 from lib.forward_model.scanner_template import create_parallel_scanner
 
 # ---- Dataset ----------------------------------------------------------------
@@ -27,8 +29,8 @@ bags_to_create = range(1, 2)
 sim_dir        = 'results/explosive_cylinders/'
 
 # ---- Scanner: 1 mm/pixel, 512 mm FOV, 64 slices ----------------------------
-# 3 cm cylinders need at least 30 voxels diameter.
-# 5 cylinders at 30 voxels + 15 voxel gaps → 5*30 + 4*15 = 210 mm — well within 512 mm.
+# 3 cm cylinders are 30 voxels in diameter at 1 mm/voxel.
+# 5 cylinders of 30 mm + 15 mm gaps → 5*30 + 4*15 = 210 mm — well within 512 mm.
 scanner_mdl = create_parallel_scanner(
     gantry_diameter_mm=512,
     pixel_size_mm=1.0,
@@ -54,7 +56,7 @@ bag_creator_args = dict(
     phantom_mode=True,
     phantom_materials=phantom_materials,
     phantom_grid=(1, 5),        # 1 row, 5 columns
-    phantom_block_size=30,      # 30 voxels = 30 mm at 1 mm/voxel
+    phantom_block_size=30,      # 30 mm = 30 voxels at 1 mm/voxel
     phantom_gap=15,             # 15 mm inter-cylinder spacing
     material_list=phantom_materials,
     liquid_list=[],
@@ -85,6 +87,5 @@ params['decomposer_args']   = cdm_args
 params['recon_args']        = None
 params['images_to_save']    = ['gt', 'lac_1', 'lac_2', 'compton', 'pe', 'zeff']
 params['decomposer']        = decomp_method
-params['slicewise']         = False
 params['dicom_output']      = True
 params['compress_dicom']    = True

@@ -12,7 +12,9 @@
 # The test: sample HU at each GT label centroid. Water should be
 # lowest HU, Zn highest. If they're swapped, an axis is wrong.
 
-from lib.__init__ import *
+import os
+
+from lib import SPECTRA_DIR
 from lib.forward_model.scanner_template import create_parallel_scanner
 
 bags_to_create = range(1, 2)
@@ -53,8 +55,8 @@ bag_creator_args = dict(
     phantom_mode=True,
     phantom_materials=phantom_materials,
     phantom_grid=(3, 3),
-    phantom_block_size=20,
-    phantom_gap=30,
+    phantom_block_size=40,      # mm (= 20 voxels at 2 mm/voxel)
+    phantom_gap=60,             # mm (= 30 voxels)
     material_list=['water', 'air', 'neoprene', 'Zn'],
     liquid_list=[],
     material_pdf=[0.25, 0.25, 0.25, 0.25],
@@ -82,6 +84,5 @@ params['decomposer_args']   = cdm_args
 params['recon_args']        = None
 params['images_to_save']    = ['gt', 'lac_1']
 params['decomposer']        = decomp_method
-params['slicewise']         = False
 params['dicom_output']      = True
 params['compress_dicom']    = False

@@ -191,112 +191,30 @@ materials_list              - list of all saved materials including elements,
 --------------------------------------------------------------------------------
 """
 
-import sys, os, time
-import builtins
-import logging
-import warnings
+import os
+import re
 
-from lib.misc.fdlib import *
-from lib.misc.util import *
-from lib.misc.ctlib import *
 import numpy as np
-import subprocess as sub
+from numpy import dtype, loadtxt
 
-_log = logging.getLogger(__name__)
-
-
-# ---------------------------------------------------------------------------
-# Chemical formulas for compounds and targets used in Z_eff fallback
-# calculation.  Only needed when a material is missing from the reference
-# lookup files (compounds_zeff.txt / targets_zeff.txt).
-# ---------------------------------------------------------------------------
-_COMPOUND_FORMULAS = {
-    'air':          'N1.562O0.42Ar0.009',
-    'water':        'H2O',
-    'acetal':       'CH2O',
-    'neoprene':     'C4H5Cl',
-    'polyethylene': 'C2H4',
-    'polystyrene':  'C8H8',
-    'pyrex':        'Si2B0.5Na0.15Al0.08O5.5',
-    'salt':         'NaCl',
-    'bone':         'Ca5P3O13H',
-    'acrylic':      'C5H8O2',
-    'teflon':       'C2F4',
-    'pvc':          'C2H3Cl',
-    'polyester':    'C10H8O4',
-    'nylon6':       'C6H11NO',
-    'bakelite':     'C7H8O2',
-    'ethanol':      'C2H6O',
-    'H2O2':         'H2O2',
-    'rdx':          'C3H6N6O6',
-    '8cr13mov':     'Fe0.8505Cr0.13C0.008Mo0.0015V0.001Mn0.004Si0.005',
-    '4150crmov':    'Fe0.9715Cr0.0095Mo0.002V0.0008C0.005Mn0.0087Si0.0025',
-}
-# Saline solutions: H2O + NaCl at varying concentrations
-for _pct in ['035','050','060','070','080','090','100','110','120','130','140','150']:
-    _frac = int(_pct) / 10000.0
-    _COMPOUND_FORMULAS[f'saline{_pct}'] = f'H2ONa{_frac:.4f}Cl{_frac:.4f}'
+from lib import MU_DIR, ROOT_DIR
+from lib.misc.util import get_logger
+from lib.misc.ctlib import calculate_pe_compton_coeffs, ZEFF_EXPONENT
 
 
-def _calc_z_eff_from_formula(formula, n=3.0):
-    """Compute Z_eff from a chemical formula using the electron-fraction
-    power-law method with xraydb for element parsing.
-
-    Z_eff = (sum_i  f_i * Z_i^n) ^ (1/n)
-
-    where f_i is the electron fraction of element i.
+def parse_formula(formula):
     """
-    try:
-        import xraydb
-    except ImportError:
-        return None
-
-    parsed = xraydb.chemparse(formula)
-    total_electrons = sum(cnt * xraydb.atomic_number(sym)
-                          for sym, cnt in parsed.items())
-    if total_electrons == 0:
-        return None
-
-    z_sum = sum((cnt * xraydb.atomic_number(sym) / total_electrons)
-                * xraydb.atomic_number(sym) ** n
-                for sym, cnt in parsed.items())
-    return z_sum ** (1.0 / n)
-
-
-def _resolve_z_eff(mat_name, lookup_dict):
-    """Look up Z_eff for a compound/target material.
-
-    Priority:
-      1. Reference lookup file (compounds_zeff.txt / targets_zeff.txt)
-      2. xraydb formula-based calculation
-      3. Log warning — should never reach here in normal use
+    Parse a chemical formula without brackets, e.g. 'C2H3Cl' or
+    'H2ONa0.01Cl0.01', into {element symbol: number of atoms}.
     """
-    if mat_name in lookup_dict:
-        return lookup_dict[mat_name]
+    tokens = re.findall(r'([A-Z][a-z]?)(\d*\.?\d*)', formula)
+    if not tokens or ''.join(s + n for s, n in tokens) != formula:
+        raise ValueError(f"Cannot parse chemical formula '{formula}'")
 
-    # Fallback: compute from chemical formula via xraydb
-    formula = _COMPOUND_FORMULAS.get(mat_name)
-    if formula is not None:
-        z = _calc_z_eff_from_formula(formula)
-        if z is not None:
-            warnings.warn(
-                f"Z_eff for '{mat_name}' not in reference file — "
-                f"computed {z:.4f} from formula '{formula}'. "
-                f"Add it to the appropriate *_zeff.txt file.",
-                stacklevel=3,
-            )
-            _log.warning("Z_eff for '%s' computed from formula (%.4f). "
-                          "Add to reference file.", mat_name, z)
-            return z
-
-    # Last resort: unknown formula, unknown material
-    warnings.warn(
-        f"Z_eff for '{mat_name}' could not be determined — no reference "
-        f"value and no known formula. Using NaN.",
-        stacklevel=3,
-    )
-    _log.warning("Z_eff for '%s' is unknown — returning NaN.", mat_name)
-    return float('nan')
+    atoms = {}
+    for symbol, count in tokens:
+        atoms[symbol] = atoms.get(symbol, 0.0) + (float(count) if count else 1.0)
+    return atoms
 
 
 class MuDatabaseHandler(object):
@@ -333,7 +251,6 @@ class MuDatabaseHandler(object):
     # file locations
     f_loc = {
         'mu_dir': os.path.join(ROOT_DIR, 'include/mu/'),
-        'xcom_dir': os.path.join(ROOT_DIR,'include/mu/xcom/XCOM/'),
         'elements_dbase': os.path.join(ROOT_DIR,'include/mu/elements/'),
         'compounds_dbase': os.path.join(ROOT_DIR,'include/mu/compounds/'),
         'targets_dbase': os.path.join(ROOT_DIR, 'include/mu/targets/'),
@@ -342,8 +259,6 @@ class MuDatabaseHandler(object):
         'targets_density': os.path.join(ROOT_DIR,'include/mu/targets_density.txt'),
         'compounds_zeff': os.path.join(ROOT_DIR,'include/mu/compounds_zeff.txt'),
         'targets_zeff': os.path.join(ROOT_DIR,'include/mu/targets_zeff.txt'),
-        'xcom_setup': 'gfortran XCOM.f',
-        'xcom_run': './a.out'
     }
 
     # List of symbols for periodic elements
@@ -411,20 +326,11 @@ class MuDatabaseHandler(object):
         self.targets_name   =   loadtxt(self.f_loc['targets_density'],
                                             dtype=dtype(str, float))[:, 0]
 
-        # Load reference Z_eff values (computed from elemental composition
-        # using the power-law method with n=3.0, via xraydb/NIST data)
-        self._compounds_zeff = {}
-        if os.path.isfile(self.f_loc['compounds_zeff']):
-            _zdata = np.loadtxt(self.f_loc['compounds_zeff'],
-                               dtype=np.dtype([('name', 'U32'), ('z', float)]))
-            for row in _zdata:
-                self._compounds_zeff[str(row[0])] = float(row[1])
-        self._targets_zeff = {}
-        if os.path.isfile(self.f_loc['targets_zeff']):
-            _zdata = np.loadtxt(self.f_loc['targets_zeff'],
-                               dtype=np.dtype([('name', 'U32'), ('z', float)]))
-            for row in _zdata:
-                self._targets_zeff[str(row[0])] = float(row[1])
+        # Effective atomic numbers of compounds and targets, computed from
+        # their elemental composition with effective_z() when the material
+        # was created.
+        self._compounds_zeff = self._read_table(self.f_loc['compounds_zeff'])
+        self._targets_zeff = self._read_table(self.f_loc['targets_zeff'])
 
         self.metals = self.elements_list[2:4] + self.elements_list[10:13] + \
                       self.elements_list[18:31] + self.elements_list[36:50] + \
@@ -466,7 +372,7 @@ class MuDatabaseHandler(object):
                 calculate_pe_compton_coeffs(range(10, 10+len(curr_mat['mu'])),
                                             curr_mat['mu'],
                                             density=curr_mat['density'])
-            curr_mat['z'] = _resolve_z_eff(mat, self._compounds_zeff)
+            curr_mat['z'] = float(self._compounds_zeff[mat])
             self.compound[mat] = curr_mat
 
         # Data for target materials
@@ -480,7 +386,7 @@ class MuDatabaseHandler(object):
                 calculate_pe_compton_coeffs(range(10, 10+len(curr_mat['mu'])),
                                             curr_mat['mu'],
                                             density=curr_mat['density'])
-            curr_mat['z'] = _resolve_z_eff(mat, self._targets_zeff)
+            curr_mat['z'] = float(self._targets_zeff[mat])
             self.target[mat] = curr_mat
 
         if self.debug: self.logger.info("Database Contents:")
@@ -491,6 +397,106 @@ class MuDatabaseHandler(object):
         if self.debug: self.logger.info("="*80)
         # ---------------------------------------------------------------------
 
+    @staticmethod
+    def _read_table(path):
+        """Read a 'name<whitespace>value' text table into an ordered dict."""
+        rows = {}
+        with open(path) as f:
+            for line in f:
+                if line.strip():
+                    name, value = line.split()
+                    rows[name] = value
+        return rows
+    # -------------------------------------------------------------------------
+
+    def weight_fractions(self, formula):
+        """
+        -----------------------------------------------------------------------
+        Elemental weight fractions of a chemical formula.
+
+        :param formula:     chemical formula without brackets, e.g. 'C2H3Cl'
+        :return:            {element symbol: fraction by weight}
+        -----------------------------------------------------------------------
+        """
+        masses = {symbol: count * float(self.molar_masses[symbol])
+                  for symbol, count in parse_formula(formula).items()}
+        total = sum(masses.values())
+        return {symbol: mass / total for symbol, mass in masses.items()}
+    # -------------------------------------------------------------------------
+
+    def effective_z(self, weights):
+        """
+        -----------------------------------------------------------------------
+        Effective atomic number of a material from its elemental composition:
+        the electron-fraction power law
+
+            Z_eff = (sum_i f_i Z_i^n)^(1/n),    n = ctlib.ZEFF_EXPONENT
+
+        where f_i is the fraction of electrons belonging to element i. This
+        is the quantity ctlib.effective_atomic_number() recovers from a
+        Compton/PE decomposition.
+
+        :param weights:     {element symbol: fraction by weight}
+        -----------------------------------------------------------------------
+        """
+        electrons = {s: w * self.element[s]['z'] / float(self.molar_masses[s])
+                     for s, w in weights.items()}
+        total = sum(electrons.values())
+        return sum(e / total * self.element[s]['z'] ** ZEFF_EXPONENT
+                   for s, e in electrons.items()) ** (1.0 / ZEFF_EXPONENT)
+    # -------------------------------------------------------------------------
+
+    def _create_material(self, kind, name, weights, density):
+        """
+        -----------------------------------------------------------------------
+        Add or replace a material in the database. Its mass attenuation
+        curve is the sum of the elemental curves weighted by weight fraction
+        (the mixture rule, as used by XCOM for compounds and mixtures).
+
+        :param kind:        'compounds' or 'targets'
+        :param name:        material name
+        :param weights:     {element symbol: fraction by weight}
+        :param density:     density in g/cm^3
+        -----------------------------------------------------------------------
+        """
+        total = sum(weights.values())
+        weights = {s: w / total for s, w in weights.items()}
+
+        mu = sum(w * self.element[s]['mu'] for s, w in weights.items())
+        z = self.effective_z(weights)
+
+        # newline='\n': identical files whatever platform builds them
+        with open(os.path.join(self.f_loc[kind + '_dbase'],
+                               'mass_atten_%s.txt' % name),
+                  'w', newline='\n') as f:
+            np.savetxt(f, mu[np.newaxis, :], fmt='%.6g', delimiter='\t')
+
+        for table, value in ((kind + '_density', '%.6g' % density),
+                             (kind + '_zeff', '%.4f' % z)):
+            rows = self._read_table(self.f_loc[table])
+            rows[name] = value
+            with open(self.f_loc[table], 'w', newline='\n') as f:
+                f.writelines('%s\t%s\n' % row for row in rows.items())
+
+        curr_mat = dict(mu=mu, density=density, z=z)
+        curr_mat['compton'], curr_mat['pe'] = \
+            calculate_pe_compton_coeffs(self.kev_range, mu, density=density)
+
+        if kind == 'compounds':
+            if name not in self.compound:
+                self.curr_compounds_list = self.curr_compounds_list + [name]
+                self.materials_list = self.materials_list + [name]
+            self.compound[name] = curr_mat
+        else:
+            if name not in self.target:
+                self.curr_targets_list = self.curr_targets_list + [name]
+                self.materials_list = self.materials_list + [name]
+            self.target[name] = curr_mat
+
+        if self.debug: self.logger.info(f"Attenuation Data generated for "
+                                        f"{name}")
+    # -------------------------------------------------------------------------
+
     def create_compound_mu(self, compound_formula, compound_name, density):
         """
         -----------------------------------------------------------------------
@@ -499,185 +505,51 @@ class MuDatabaseHandler(object):
 
         :param compound_formula:       Molecular formula for a compound
         :param compound_name:          Name to be assigned to the material
-        :param density:                Density of the compound in g/cm^2
+        :param density:                Density of the compound in g/cm^3
 
         :return: -
         -----------------------------------------------------------------------
         """
-
-        # run the XCOM fortran script to load the attenuation curve data
-        os.chdir(self.f_loc['xcom_dir'])
-        proc = sub.Popen([self.f_loc['xcom_run']],
-                         stdin=sub.PIPE, stdout=sub.PIPE)
-        proc.stdin.write("%s\n" % compound_name)
-        proc.stdin.write("3\n")
-        proc.stdin.write("%s\n" % compound_formula)
-        proc.stdin.write("3\n")
-        proc.stdin.write("1\n")
-        proc.stdin.write("%i\n" % len(self.kev_range))
-
-        for kev in self.kev_range:
-            proc.stdin.write("%.3f\n" % (kev*0.001))
-        proc.stdin.write("N\n")
-        proc.stdin.write("%s\n"%(os.path.join(self.f_loc['mu_dir'], 'tmp')))
-
-        proc.stdin.write("1\n")
-        time.sleep(5)
-
-        # Save the generated attenuation data into the database
-        with open(os.path.join(self.f_loc['mu_dir'], 'tmp'), 'r+') as cdataf:
-
-            indata = cdataf.readlines()
-            outdata = indata[13:57] + indata[71:115] + indata[129:173] + \
-                      indata[187:]
-
-            with open(os.path.join(self.f_loc['compounds_dbase'],
-                                   'mass_atten_%s.txt'%compound_name), 'w') as f:
-                f.writelines(outdata)
-                f.close()
-            cdataf.close()
-
-        mu_data = loadtxt(os.path.join(self.f_loc['compounds_dbase'],
-                                       'mass_atten_%s.txt' % compound_name))[:,-1]
-        mu_line = ''
-
-        for m in mu_data:   mu_line = mu_line + '%.5f\t'%m
-        mu_line =  mu_line[:-1]
-
-        with open(os.path.join(self.f_loc['compounds_dbase'],
-                               'mass_atten_%s.txt' % compound_name), 'w') as f:
-            f.write(mu_line)
-            f.close()
-
-        curr_mat = dict()
-
-        # Calculate density, compton, pe, z values for the material
-        curr_mat['mu'] = mu_data
-
-        curr_mat['density'] = density
-        curr_mat['compton'], curr_mat['pe'] = \
-            calculate_pe_compton_coeffs(range(10, 10 + len(curr_mat['mu'])),
-                                        curr_mat['mu'],
-                                        density=curr_mat['density'])
-        curr_mat['z'] = effective_atomic_number(curr_mat['pe'],
-                                                curr_mat['compton'])
-        self.compound[compound_name] = curr_mat
-
-        with open(self.f_loc['compounds_density'], 'a+') as f:
-            f.write("\n%s\t%.3f"%(compound_name, density))
-            f.close()
-
-        self.materials_list = self.materials_list + [compound_name]
-        self.curr_compounds_list = self.curr_compounds_list + [compound_name]
-        if self.debug: self.logger.info(f"Attenuation Data generated for "
-                         f"{compound_name} , {compound_formula}")
-
+        self._create_material('compounds', compound_name,
+                              self.weight_fractions(compound_formula), density)
     # -------------------------------------------------------------------------
 
-    def create_mixture_mu(self, mixture_name, component_list, is_target=True):
+    def create_mixture_mu(self, mixture_name, component_list, is_target=True,
+                          density=None):
         """
         -----------------------------------------------------------------------
-        Generate Attenuation data for a given compound specified by its chemical
-        formula and density
+        Generate Attenuation data for a mixture of compounds and/or elements.
 
-        :param mixture_name:       Name of the compound
+        :param mixture_name:       Name of the mixture
         :param component_list:     List of tuples of the components of the
                                    mixture in the form:
-                                   (formula, fraction, density in g/cc)
+                                   (formula, fraction by weight, density in
+                                   g/cc). The fractions are normalised.
         :param is_target:          Set to True if the material is a target
+        :param density:            Density of the mixture in g/cm^3. When
+                                   None, ideal mixing is assumed (component
+                                   volumes add), which needs every component
+                                   density.
 
         :return: -
         -----------------------------------------------------------------------
         """
+        total = sum(fraction for _, fraction, _ in component_list)
 
-        # run the XCOM fortran script to load the attenuation curve data
-        os.chdir(self.f_loc['xcom_dir'])
-        proc = sub.Popen([self.f_loc['xcom_run']],
-                         stdin=sub.PIPE, stdout=sub.PIPE)
-        proc.stdin.write("%s\n" % mixture_name)
-        proc.stdin.write("4\n")
-        proc.stdin.write("%i\n"%(len(component_list)))
+        weights = {}
+        for formula, fraction, _ in component_list:
+            for symbol, w in self.weight_fractions(formula).items():
+                weights[symbol] = weights.get(symbol, 0.0) + fraction / total * w
 
-        for component in component_list:
-            proc.stdin.write("%s\n" % component[0])
-            proc.stdin.write("%.3f\n" % component[1])
+        if density is None:
+            density = 1.0 / sum(fraction / total / rho
+                                for _, fraction, rho in component_list)
 
-        proc.stdin.write("1\n")
-        proc.stdin.write("3\n")
-        proc.stdin.write("1\n")
-        proc.stdin.write("%i\n" % len(self.kev_range))
-
-        for kev in self.kev_range:
-            proc.stdin.write("%.3f\n" % (kev*0.001))
-        proc.stdin.write("N\n")
-        proc.stdin.write("%s\n"%(os.path.join(self.f_loc['mu_dir'], 'tmp')))
-
-        proc.stdin.write("1\n")
-
-        time.sleep(5)
-
-        if is_target:
-            save_file = os.path.join(self.f_loc['targets_dbase'],
-                                     'mass_atten_%s.txt' % mixture_name)
-        else:
-            save_file = os.path.join(self.f_loc['compounds_dbase'],
-                                     'mass_atten_%s.txt' % mixture_name)
-
-        # Save the generated attenuation data into the database
-        with open(os.path.join(self.f_loc['mu_dir'], 'tmp'), 'r+') as cdataf:
-
-            indata = cdataf.readlines()
-            outdata = indata[13:57] + indata[71:115] + indata[129:173] + \
-                      indata[187:]
-
-            with open(save_file, 'w') as f:
-                f.writelines(outdata)
-                f.close()
-            cdataf.close()
-
-        mu_data = loadtxt(save_file)[:,-1]
-        mu_line = ''
-
-        for m in mu_data:   mu_line = mu_line + '%.5f\t'%m
-        mu_line =  mu_line[:-1]
-
-        with open(save_file, 'w') as f:
-            f.write(mu_line)
-            f.close()
-
-        curr_mat = dict()
-
-        # Calculate density, compton, pe, z values for the material
-        curr_mat['mu'] = mu_data
-
-        curr_mat['density'] = sum(array([x[1]*x[2] for x in component_list]))
-        curr_mat['compton'], curr_mat['pe'] = \
-            calculate_pe_compton_coeffs(range(10, 10 + len(curr_mat['mu'])),
-                                        curr_mat['mu'],
-                                        density=curr_mat['density'])
-        curr_mat['z'] = effective_atomic_number(curr_mat['pe'],
-                                                curr_mat['compton'])
-        self.compound[mixture_name] = curr_mat
-
-        if is_target:
-            with open(self.f_loc['targets_density'], 'a+') as f:
-                f.write("\n%s\t%.3f"%(mixture_name, curr_mat['density']))
-                f.close()
-            self.curr_compounds_list = self.curr_compounds_list + [mixture_name]
-        else:
-            with open(self.f_loc['compounds_density'], 'a+') as f:
-                f.write("\n%s\t%.3f"%(mixture_name, curr_mat['density']))
-                f.close()
-            self.curr_compounds_list = self.curr_compounds_list + [mixture_name]
-
-        self.materials_list = self.materials_list + [mixture_name]
-        if self.debug: self.logger.info(f"Attenuation Data generated for "
-                         f"{mixture_name}, {component_list}")
-
+        self._create_material('targets' if is_target else 'compounds',
+                              mixture_name, weights, density)
     # -------------------------------------------------------------------------
 
     def create_targets_mu(self, target_formula, target_name, density):
-
         """
         -----------------------------------------------------------------------
         Generate Attenuation data for a given target specified by its chemical
@@ -685,82 +557,15 @@ class MuDatabaseHandler(object):
 
         :param target_formula:       Molecular formula for a compound
         :param target_name:          Name to be assigned to the material
-        :param density:              Density of the compound in g/cm^2
+        :param density:              Density of the compound in g/cm^3
 
         :return: -
         -----------------------------------------------------------------------
         """
-
-        # run the XCOM fortran script to load the attenuation curve data
-        os.chdir(self.f_loc['xcom_dir'])
-        proc = sub.Popen([self.f_loc['xcom_run']],
-                         stdin=sub.PIPE, stdout=sub.PIPE)
-        proc.stdin.write("%s\n" % target_name)
-        proc.stdin.write("3\n")
-        proc.stdin.write("%s\n" % target_formula)
-        proc.stdin.write("3\n")
-        proc.stdin.write("1\n")
-        proc.stdin.write("%i\n" % len(self.kev_range))
-
-
-        for kev in self.kev_range:
-            proc.stdin.write("%.3f\n" % (kev*0.001))
-        proc.stdin.write("N\n")
-        proc.stdin.write("%s\n"%(os.path.join(self.f_loc['mu_dir'], 'tmp')))
-
-        proc.stdin.write("1\n")
-        time.sleep(5)
-
-        # Save the generated attenuation data into the database
-        with open(os.path.join(self.f_loc['mu_dir'], 'tmp'), 'r+') as cdataf:
-
-            indata = cdataf.readlines()
-            outdata = indata[13:57] + indata[71:115] + indata[129:173] + \
-                      indata[187:]
-
-            with open(os.path.join(self.f_loc['targets_dbase'],
-                                   'mass_atten_%s.txt'%target_name), 'w') as f:
-                f.writelines(outdata)
-                f.close()
-            cdataf.close()
-
-        mu_data = loadtxt(os.path.join(self.f_loc['targets_dbase'],
-                                       'mass_atten_%s.txt' % target_name))[:,-1]
-        mu_line = ''
-
-        for m in mu_data:   mu_line = mu_line + '%.5f\t'%m
-        mu_line =  mu_line[:-1]
-
-        with open(os.path.join(self.f_loc['targets_dbase'],
-                             'mass_atten_%s.txt' % target_name), 'w') as f:
-            f.write(mu_line)
-            f.close()
-
-        curr_mat = dict()
-
-        # calculate density, compton, pe and z value for target
-        curr_mat['mu'] = mu_data
-
-        curr_mat['density'] = density
-        curr_mat['compton'], curr_mat['pe'] = \
-            calculate_pe_compton_coeffs(range(10, 10 + len(curr_mat['mu'])),
-                                        curr_mat['mu'],
-                                        density=curr_mat['density'])
-        curr_mat['z'] = effective_atomic_number(curr_mat['pe'],
-                                                curr_mat['compton'])
-        self.target[target_name] = curr_mat
-
-        with open(self.f_loc['targets_density'], 'a+') as f:
-            f.write("\n%s\t%.3f"%(target_name, density))
-            f.close()
-
-        self.materials_list = self.materials_list + [target_name]
-        self.curr_targets_list = self.curr_targets_list + [target_name]
-
-        if self.debug: self.logger.info(f"Attenuation Data generated "
-                         f"for {target_name}, {target_formula}")
-
+        self._create_material('targets', target_name,
+                              self.weight_fractions(target_formula), density)
     # -------------------------------------------------------------------------
+
 
     def material(self, mat, prop=None):
         """
@@ -835,7 +640,7 @@ class MuDatabaseHandler(object):
                 keV (starting from 10 keV at index 0).  The HU reference
                 LAC must use the same weighting for consistency.
                 """
-                s_len = builtins.min(spec_arr.size, mu_arr.size)
+                s_len = min(spec_arr.size, mu_arr.size)
                 energies = np.arange(10, 10 + s_len, dtype=np.float64)
                 weights = spec_arr[:s_len].astype(np.float64) * energies
                 w_sum = weights.sum()

@@ -858,12 +858,3 @@ class TestReferenceDataConsistency:
                         f"{mat}: density={d} is negative"
             except Exception:
                 pass  # some materials may not be in database
-
-    def test_compound_formulas_complete(self):
-        """All compound phantom materials should have chemical formulas."""
-        from lib.forward_model.mu_database_handler import _COMPOUND_FORMULAS
-        compounds = [m for m in PHANTOM_MATERIALS
-                     if len(m) > 2]  # skip elements like Si, Al, Ti, Fe, Cu, Zn, C
-        missing = [m for m in compounds if m not in _COMPOUND_FORMULAS]
-        assert len(missing) == 0, \
-            f"Materials without chemical formulas: {missing}"

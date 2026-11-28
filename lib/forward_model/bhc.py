@@ -10,7 +10,9 @@ Theory:
         s_mono = mu_water(E_eff) * L
 
     A polychromatic beam through the same path produces:
-        s_poly = -log(sum(spectrum[e] * exp(-mu_water[e] * density * L)))
+        s_poly = -log(sum(w[e] * exp(-mu_water[e] * density * L)) / sum(w))
+    with w[e] = spectrum[e] * e, because the simulated detector is energy
+    integrating (same weighting as the forward model).
 
     The BHC maps s_poly → s_mono via a precomputed LUT indexed by s_poly.
 
@@ -42,7 +44,7 @@ class BeamHardeningCorrector:
     Parameters
     ----------
     spectrum : array, shape (n_kev,)
-        Normalized photon spectrum (sum to 1 or unnormalized — both work).
+        Photon-number spectrum (need not be normalized).
     mu_water : array, shape (n_kev,)
         Mass attenuation coefficient of water at each keV (cm²/g).
     kev_range : array, shape (n_kev,)
@@ -75,6 +77,11 @@ class BeamHardeningCorrector:
         mu_w = mu_w[:n]
         kev = kev[:n]
 
+        # Energy-integrating detector: each photon is weighted by its energy,
+        # as in the forward model.  From here on `spec` is the detected
+        # spectrum.
+        spec = spec * kev
+
         lac_water = mu_w * water_density  # LAC at each keV
         spec_sum = np.sum(spec)
 
@@ -97,7 +104,7 @@ class BeamHardeningCorrector:
 
         mu_eff = np.sum(spec * lac_water) / spec_sum
 
-        # Compute effective energy for diagnostic reporting (mean photon energy)
+        # Compute effective energy for diagnostic reporting (mean detected energy)
         e_eff = np.sum(kev * spec) / spec_sum if spec_sum > 0 else np.mean(kev)
 
         n_paths = 10000

@@ -10,7 +10,9 @@ Scanner: default parallel-beam, dual-energy (130 kV / 95 kV)
 """
 # -----------------------------------------------------------------------------
 
-from lib.__init__ import *
+import os
+
+from lib import SPECTRA_DIR
 from lib.forward_model.scanner_template import create_parallel_scanner
 
 # -----------------------------------------------------------------------------
@@ -69,8 +71,8 @@ bag_creator_args = dict(
     phantom_mode=True,
     phantom_materials=phantom_materials,
     phantom_grid=(5, 5),         # rows x cols
-    phantom_block_size=30,       # voxels (= 30 mm at 1 mm/voxel)
-    phantom_gap=20,              # voxels between blocks (= 20 mm)
+    phantom_block_size=60,       # mm (= 30 voxels at 2 mm/voxel)
+    phantom_gap=40,              # mm between blocks (= 20 voxels)
     # Required by pipeline even though random generation is skipped:
     material_list=phantom_materials,
     liquid_list=[],
@@ -105,6 +107,5 @@ params['recon_args']        = None
 params['images_to_save']    = ['gt', 'lac_1', 'lac_2',
                                'compton', 'pe', 'zeff']
 params['decomposer']        = decomp_method
-params['slicewise']         = False
 params['dicom_output']      = True
 # -----------------------------------------------------------------------------

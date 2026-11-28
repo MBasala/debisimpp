@@ -32,17 +32,10 @@ from lib.misc.util import read_fits_data, flush_async_io
 # Fixtures
 # ---------------------------------------------------------------------------
 
-@pytest.fixture(scope="module")
-def sim_output(tmp_path_factory):
-    """Run a minimal single-bag pipeline and return the output directory.
-
-    Module-scoped so the simulation runs once and all tests in this module
-    share the result.
-    """
+def _run_mini_pipeline(out_dir, seed=None):
+    """Run a minimal single-bag pipeline into out_dir."""
     from lib.forward_model.scanner_template import create_parallel_scanner
     from src.debisim_dataset_generator import run_xray_dataset_generator
-
-    out_dir = str(tmp_path_factory.mktemp("mini_sim"))
 
     scanner = create_parallel_scanner(
         gantry_diameter_mm=128,
@@ -67,7 +60,7 @@ def sim_output(tmp_path_factory):
         phantom_mode=True,
         phantom_materials=['water'],
         phantom_grid=(1, 1),
-        phantom_block_size=10,
+        phantom_block_size=20,   # mm: 10 voxels at 2 mm/voxel
         phantom_gap=0,
         material_list=['water'],
         liquid_list=[],
@@ -93,16 +86,22 @@ def sim_output(tmp_path_factory):
         save_sino=True,
         decomposer_args=cdm_args,
         images_to_save=['gt', 'lac_1', 'lac_2'],
-        slicewise=False,
         compress_data=False,
         num_workers=1,
         dicom_output=True,
         compress_dicom=False,
+        seed=seed,
     )
 
     # Flush any remaining async I/O before tests read outputs
     flush_async_io()
 
+
+@pytest.fixture(scope="module")
+def sim_output(tmp_path_factory):
+    """Module-scoped: the simulation runs once and all tests share it."""
+    out_dir = str(tmp_path_factory.mktemp("mini_sim"))
+    _run_mini_pipeline(out_dir)
     return out_dir
 
 
@@ -276,17 +275,25 @@ class TestDicomOutput:
 
 
 # ===========================================================================
-# No disk round-trips
+# Seeding
 # ===========================================================================
 
 @pytest.mark.slow
-class TestNoRoundTrips:
-    """Verify the pipeline didn't leave evidence of unnecessary I/O."""
+class TestSeeding:
+    """A bag is reproducible from (dataset seed, bag index)."""
 
-    def test_no_stale_temp_files(self, sim_dir):
-        """No .bin or .prm temp files should remain (FreeCT artifacts)."""
-        for root, dirs, files in os.walk(sim_dir):
-            for f in files:
-                assert not f.endswith('.bin'), f"Stale temp file: {f}"
-                assert not f.endswith('.prm'), f"Stale temp file: {f}"
+    @staticmethod
+    def _sinogram(tmp_path_factory, seed):
+        out_dir = str(tmp_path_factory.mktemp("seeded_sim"))
+        _run_mini_pipeline(out_dir, seed=seed)
+        return read_fits_data(
+            os.path.join(out_dir, 'simulation_001', 'projections',
+                         'sino_1.fits.gz'), 0)
 
+    def test_detector_noise_follows_the_seed(self, tmp_path_factory):
+        first = self._sinogram(tmp_path_factory, seed=7)
+        again = self._sinogram(tmp_path_factory, seed=7)
+        other = self._sinogram(tmp_path_factory, seed=8)
+
+        np.testing.assert_array_equal(first, again)
+        assert not np.array_equal(first, other)

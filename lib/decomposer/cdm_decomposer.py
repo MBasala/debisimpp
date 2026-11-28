@@ -48,7 +48,12 @@ Decomposition.
 -------------------------------------------------------------------------------
 """
 
-from lib.decomposer.de_decomposer import *
+import numpy as np
+from numpy import (arange, array, ascontiguousarray, concatenate, float32, inf,
+                   ones, stack, vstack, zeros)
+import scipy.optimize as op
+
+from lib.decomposer.de_decomposer import DEDecomposer
 from lib.misc.multi_processor import MultiProcessor, worker
 
 try:

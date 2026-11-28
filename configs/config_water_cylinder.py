@@ -4,10 +4,12 @@
 # No dense materials, no metals, no beam hardening complications.
 # Water should reconstruct to ~0 HU if the pipeline is calibrated.
 #
-# Use small block_size (5 voxels = 10mm diameter at 2mm/voxel)
-# to minimize beam hardening through the cylinder.
+# The cylinder is 60 mm in diameter (30 voxels at 2 mm/voxel) so that it
+# has enough interior voxels for the HU measurement.
 
-from lib.__init__ import *
+import os
+
+from lib import SPECTRA_DIR
 from lib.forward_model.scanner_template import create_parallel_scanner
 
 # ---- Dataset ----------------------------------------------------------------
@@ -38,7 +40,7 @@ bag_creator_args = dict(
     phantom_mode=True,
     phantom_materials=phantom_materials,
     phantom_grid=(1, 1),
-    phantom_block_size=30,      # 30 voxels = 60mm diameter — enough interior voxels
+    phantom_block_size=60,      # 60 mm diameter (= 30 voxels) — enough interior voxels
     phantom_gap=0,
     material_list=phantom_materials,
     liquid_list=[],
@@ -69,6 +71,5 @@ params['decomposer_args']   = cdm_args
 params['recon_args']        = None
 params['images_to_save']    = ['gt', 'lac_1']
 params['decomposer']        = decomp_method
-params['slicewise']         = False
 params['dicom_output']      = True
 params['compress_dicom']    = False

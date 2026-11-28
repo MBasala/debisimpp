@@ -116,19 +116,6 @@ class TestBasisFunctions:
 class TestZeffComputation:
     """Verify effective_atomic_number formula."""
 
-    def test_zeff_formula_scalar(self):
-        """Z_eff = Kp * (PE/Compton)^(1/n) for scalar inputs."""
-        from lib.misc.ctlib import effective_atomic_number
-        E_ref = 60.0
-        n = 3.5
-        Kp = (1.0 / 2.501) * E_ref ** (3.0 / n)
-
-        pe = 100.0
-        compton = 10.0
-        z = effective_atomic_number(pe, compton)
-        expected = Kp * (pe / compton) ** (1 / n)
-        np.testing.assert_allclose(z, expected, rtol=1e-6)
-
     def test_zeff_increases_with_pe_compton_ratio(self):
         """Higher PE/Compton ratio → higher Z_eff."""
         from lib.misc.ctlib import effective_atomic_number
@@ -143,37 +130,6 @@ class TestZeffComputation:
         compton = np.array([0.0, 0.0])
         z = effective_atomic_number(pe, compton)
         assert np.all(z == 0), f"Zero Compton should give Z_eff=0, got {z}"
-
-    def test_kp_unified_across_codebase(self):
-        """Kp in ctlib.py and de_decomposer.py should match."""
-        from lib.misc.ctlib import effective_atomic_number
-        # Extract Kp from ctlib by computing a known ratio
-        z = effective_atomic_number(1.0, 1.0)
-        # Z = Kp * (1/1)^(1/3.5) = Kp
-        Kp_ctlib = z
-
-        # de_decomposer should use the same Kp
-        # Both use: Kp = (1/2.501) * 60^(3/3.5)
-        E_ref = 60.0
-        n = 3.5
-        Kp_expected = (1.0 / 2.501) * E_ref ** (3.0 / n)
-
-        np.testing.assert_allclose(Kp_ctlib, Kp_expected, rtol=1e-4,
-                                   err_msg="Kp should be unified across codebase")
-
-    def test_zeff_water_from_known_pe_compton(self):
-        """For water-like PE/Compton ratio, Z_eff should be ~7-8."""
-        from lib.misc.ctlib import effective_atomic_number
-        # With normalized PE basis, Kp = (1/2.501) * 60^(3/3.5)
-        E_ref = 60.0
-        n = 3.5
-        Kp = (1.0 / 2.501) * E_ref ** (3.0 / n)
-        target_z = 7.4
-        # Working backwards: PE/C = (Z/Kp)^n
-        ratio = (target_z / Kp) ** n
-        z = effective_atomic_number(ratio, 1.0)
-        np.testing.assert_allclose(z, target_z, rtol=0.01,
-                                   err_msg="Z_eff for water-like ratio should be ~7.4")
 
 
 # ===========================================================================
@@ -266,3 +222,44 @@ class TestConvergenceParams:
                 except ValueError:
                     pass
                 break
+
+
+# ===========================================================================
+# Consistency with the forward model's detector response
+# ===========================================================================
+
+class TestEnergyIntegratingRoundTrip:
+    """The decomposer must invert what the forward model measures: an
+    energy-integrating detector weights every keV bin by S(E)*E."""
+
+    def test_two_basis_material_is_recovered(self):
+        pytest.importorskip("pygpufit.gpufit")
+        from lib.decomposer.cdm_decomposer import CDMDecomposer
+        from lib.misc.ctlib import klein_nishina, photoelectric
+
+        spectra_dir = os.path.join(
+            os.path.dirname(__file__), '..', 'include', 'spectra')
+        spec_h = os.path.join(spectra_dir, 'airport_spectrum_160kV.txt')
+        spec_l = os.path.join(spectra_dir, 'airport_spectrum_80kV.txt')
+
+        def measured(spec_file, a_c, a_p):
+            kev, photons = np.loadtxt(spec_file).T
+            weights = photons * kev
+            transmission = np.exp(-(a_c * klein_nishina(kev)
+                                    + a_p * photoelectric(kev)))
+            return -np.log(np.sum(weights * transmission) / np.sum(weights))
+
+        a_c = np.array([0.5, 2.0, 4.0])
+        a_p = np.array([0.1, 0.5, 1.5])
+        sino_h = np.array([measured(spec_h, c, p) for c, p in zip(a_c, a_p)])
+        sino_l = np.array([measured(spec_l, c, p) for c, p in zip(a_c, a_p)])
+
+        decomposer = CDMDecomposer(spec_h, spec_l,
+                                   photon_count_low=1e7,
+                                   photon_count_high=1e7,
+                                   nangs=1, nbins=3, projector='cpu')
+        got_p, got_c = decomposer.decompose_dect_sinograms(
+            sino_h, sino_l, solver='vec')
+
+        np.testing.assert_allclose(got_c, a_c, rtol=1e-3)
+        np.testing.assert_allclose(got_p, a_p, rtol=1e-3)

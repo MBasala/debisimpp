@@ -14,12 +14,12 @@ __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
 __status__    = "Prototype"
 # -----------------------------------------------------------------------------
 
-import warnings
-warnings.filterwarnings('ignore')
 import argparse
 import importlib.util as config_loader
+import os
 
-from src.debisim_dataset_generator import *
+from lib import CONFIG_DIR, RESULTS_DIR
+from src.debisim_pipeline import DEBISimPipeline
 
 
 parser = argparse.ArgumentParser(
@@ -73,8 +73,7 @@ simulator = DEBISimPipeline(sim_path=config.params['sim_dir'],
 mu = simulator.mu.material('water')
 
 simulator.create_random_simulation_instance(config.params['bag_creator_args'],
-                                            save_images=config.params['images_to_save'],
-                                            slicewise=config.params['slicewise'])
+                                            save_images=config.params['images_to_save'])
 
 # =============================================================================
 # Assign Specific Material to Custom Shapes

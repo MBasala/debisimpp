@@ -18,14 +18,14 @@ __status__    = "Prototype"
 # -----------------------------------------------------------------------------
 
 import os
-import warnings
+import random
 import multiprocessing as mp
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
-warnings.filterwarnings('ignore')
-
+import numpy as np
 import torch
 from src.debisim_pipeline import DEBISimPipeline
+from lib.forward_model.scanner_template import ScannerTemplate
 from lib.misc.benchmark import Benchmark
 from lib.misc.util import flush_async_io
 
@@ -67,6 +67,21 @@ from this module is explained in the next section.
 -------------------------------------------------------------------------------
 """
 
+def seed_bag(seed, bag_idx):
+    """
+    Seed every random number generator the pipeline draws from (numpy and
+    Python's random for the bag generator, torch for detector noise), so that
+    bag `bag_idx` of a dataset is reproducible whatever the worker count or
+    the processing order.
+    """
+    states = np.random.SeedSequence(
+        entropy=seed, spawn_key=(bag_idx,)).generate_state(3)
+    np.random.seed(int(states[0]))
+    random.seed(int(states[1]))
+    torch.manual_seed(int(states[2]))
+# -----------------------------------------------------------------------------
+
+
 def _process_single_bag(args_tuple):
     """
     Worker function for parallel bag generation.
@@ -80,9 +95,9 @@ def _process_single_bag(args_tuple):
     (*payload, gpu_queue) = args_tuple
     (bag_dir, scanner_init_args, xray_src_mdl, bag_creator_args,
      fwd_mdl_args, decomposer, decomposer_args, basis_fn,
-     save_sino, recon_args, images_to_save, slicewise,
+     save_sino, recon_args, images_to_save,
      compress_data, dicom_output, compress_dicom,
-     monolithic_output, compression_threads) = payload
+     monolithic_output, compression_threads, seed, bag_idx) = payload
 
     # ---- Acquire a free GPU ------------------------------------------------
     gpu_id = gpu_queue.get()          # blocks until a GPU is available
@@ -91,18 +106,10 @@ def _process_single_bag(args_tuple):
     print(f"[Worker {os.getpid()}] Acquired GPU {gpu_id} for {bag_dir}")
 
     try:
-        # Initialize CUDA context in this worker process.
-        # IMPORTANT: these imports are deferred to AFTER CUDA_VISIBLE_DEVICES
-        # is set, so that torch binds to the correct GPU.  The module-level
-        # `from src.debisim_pipeline import *` may have already imported torch
-        # but without initializing CUDA (spawn re-imports the module).
-        import torch
-        if gpu_id >= 0 and torch.cuda.is_available():
-            torch.cuda.init()
-            torch.set_default_tensor_type(torch.cuda.FloatTensor)
+        # CUDA_VISIBLE_DEVICES is set above, before anything in this worker
+        # initialises CUDA, so torch binds to the acquired GPU.
+        seed_bag(seed, bag_idx)
 
-        from src.debisim_pipeline import DEBISimPipeline
-        from lib.forward_model.scanner_template import ScannerTemplate
         scanner = ScannerTemplate(
             geometry=scanner_init_args['geometry'],
             scan=scanner_init_args['scan'],
@@ -122,6 +129,7 @@ def _process_single_bag(args_tuple):
             monolithic_output=monolithic_output,
             compression_threads=compression_threads,
         )
+        simulator.logger.info(f"Dataset seed {seed}, bag {bag_idx}")
 
         simulator.logger.info("=" * 80)
         simulator.logger.info(" " * 20 + "DEBISIM PIPELINE STARTS" + " " * 20)
@@ -131,8 +139,7 @@ def _process_single_bag(args_tuple):
 
         simulator.logger.info('\n' + "-" * 50 + "BAG_GENERATOR" + "-" * 50 + '\n')
         simulator.create_random_simulation_instance(bag_creator_args,
-                                                    save_images=images_to_save,
-                                                    slicewise=slicewise)
+                                                    save_images=images_to_save)
 
         simulator.logger.info('\n' + "-" * 50 + "FORWARD_MODEL" + "-" * 50 + '\n')
         simulator.run_fwd_model(**fwd_mdl_args)
@@ -234,14 +241,14 @@ def run_xray_dataset_generator(num_bags,
                                decomposer_args=None,
                                recon_args=None,
                                images_to_save=None,
-                               slicewise=True,
                                compress_data=False,
                                fwd_mdl_args=None,
                                num_workers=1,
                                dicom_output=False,
                                compress_dicom=False,
                                monolithic_output=False,
-                               compression_threads=0
+                               compression_threads=0,
+                               seed=None
 ):
     """
     ---------------------------------------------------------------------------
@@ -274,10 +281,11 @@ def run_xray_dataset_generator(num_bags,
     :param basis_fn:            Energy basis functions for DECT processing
     :param images_to_save:      ground truth images to be saved:
                                 {gt | lac_1 | lac_2 | compton | pe | zeff}
-    :param slicewise:           whether to produce H x W X D 3D volumetric bag
-                                or H x W 2D baggage cross-sections in D batches
     :param compress_data:       whether to compress saved FITS data
     :param fws_model_args       arguments for X-ray forward model
+    :param seed:                dataset seed; bag i is reproducible from
+                                (seed, i). A random seed is drawn and
+                                reported when None.
 
     :return:
     ---------------------------------------------------------------------------
@@ -290,8 +298,11 @@ def run_xray_dataset_generator(num_bags,
         fwd_mdl_args = dict(
             add_poisson_noise=True,
             add_system_noise=True,
-            system_gain=0.025
         )
+
+    if seed is None:
+        seed = np.random.SeedSequence().entropy
+    print(f"Dataset seed: {seed}")
 
     sim_bag_dir = os.path.join(sim_dir, 'simulation_%03d/')
 
@@ -342,10 +353,11 @@ def run_xray_dataset_generator(num_bags,
         work_items = [
             (bag_dir, scanner_init_args, xray_src_mdl, bag_creator_args,
              fwd_mdl_args, decomposer, decomposer_args, basis_fn,
-             save_sino, recon_args, images_to_save, slicewise,
+             save_sino, recon_args, images_to_save,
              compress_data, dicom_output, compress_dicom,
-             monolithic_output, compression_threads, gpu_queue)
-            for bag_dir in bag_dirs
+             monolithic_output, compression_threads, seed, bag_idx,
+             gpu_queue)
+            for bag_idx, bag_dir in zip(num_bags, bag_dirs)
         ]
 
         print(f"Starting parallel generation of {len(bag_dirs)} bags "
@@ -367,6 +379,8 @@ def run_xray_dataset_generator(num_bags,
         print("All bags processed.")
         return
     # --- End parallel path -----------------------------------------------
+
+    bag_index = {sim_bag_dir % i: i for i in num_bags}
 
     # Organize processing with Benchmark (sequential path)
     bench = Benchmark(save_log=False,
@@ -392,6 +406,7 @@ def run_xray_dataset_generator(num_bags,
         # Run the simulator
         # ---------------------------------------------------------------------
         bag_dir = pre['test_case']
+        seed_bag(seed, bag_index[bag_dir])
 
         # Initialized the simulator
         simulator = DEBISimPipeline(
@@ -402,6 +417,8 @@ def run_xray_dataset_generator(num_bags,
             monolithic_output=monolithic_output,
             compression_threads=compression_threads,
         )
+        simulator.logger.info(
+            f"Dataset seed {seed}, bag {bag_index[bag_dir]}")
 
         simulator.logger.info("="*80)
         simulator.logger.info(" "*20+"DEBISIM PIPELINE STARTS"+" "*20)
@@ -411,8 +428,7 @@ def run_xray_dataset_generator(num_bags,
 
         simulator.logger.info('\n'+"-" * 50+"BAG_GENERATOR"+"-" * 50+'\n')
         simulator.create_random_simulation_instance(bag_creator_args,
-                                                    save_images=images_to_save,
-                                                    slicewise=slicewise)
+                                                    save_images=images_to_save)
 
         # simulator.keV_range = range(50,55)
 

@@ -15,13 +15,11 @@ __status__    = "Prototype"
 # -----------------------------------------------------------------------------
 
 import os
-import warnings
-warnings.filterwarnings('ignore')
 import argparse
 import importlib.util as config_loader
 
 from src.debisim_dataset_generator import run_xray_dataset_generator
-from lib.__init__ import CONFIG_DIR, RESULTS_DIR
+from lib import CONFIG_DIR, RESULTS_DIR
 
 
 if __name__ == '__main__':
@@ -42,14 +40,14 @@ if __name__ == '__main__':
 
     parser.add_argument('--config',
                         default=os.path.join(CONFIG_DIR,
-                                             'config_default_parallelbeam_2d.py'),
+                                             'config_default_parallelbeam_3d.py'),
                         help='config file location',
                         dest='config'
                         )
 
     parser.add_argument('--sim_dir',
                         default=os.path.join(RESULTS_DIR,
-                                             'example_default_parallelbeam_2d/'),
+                                             'example_default_parallelbeam_3d/'),
                         help='simulation directory for saving output'
                         )
 
@@ -84,6 +82,12 @@ if __name__ == '__main__':
                         help='CPU threads for archive compression '
                              '(0=auto, requires pigz for parallel gzip)')
 
+    parser.add_argument('--seed',
+                        type=int,
+                        default=None,
+                        help='dataset seed; bag i is reproducible from '
+                             '(seed, i). Random when omitted.')
+
     args = parser.parse_args()
 
     spec = config_loader.spec_from_file_location("config.params",
@@ -102,5 +106,7 @@ if __name__ == '__main__':
         config.params['monolithic_output'] = True
     if args.compression_threads > 0:
         config.params['compression_threads'] = args.compression_threads
+    if args.seed is not None:
+        config.params['seed'] = args.seed
     run_xray_dataset_generator(**config.params)
 # ----------------------------------------------------------------------------

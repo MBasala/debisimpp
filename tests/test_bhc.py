@@ -118,3 +118,27 @@ class TestBHCLut:
             err_corr = abs(ratio_corr - ratio_true)
             assert err_corr <= err_orig + 0.1, \
                 f"BHC didn't improve cupping: err_orig={err_orig:.3f}, err_corr={err_corr:.3f}"
+
+
+class TestBHCDetectorModel:
+    """The LUT must linearise what the energy-integrating detector measures
+    (keV bins weighted by S(E)*E, as in the forward model)."""
+
+    def test_linearises_energy_integrated_water_signal(self):
+        from lib.forward_model.bhc import BeamHardeningCorrector
+
+        kev = np.arange(20.0, 121.0)
+        spectrum = np.exp(-0.5 * ((kev - 60.0) / 20.0) ** 2)
+        mu_water = 0.15 + 0.05 * (60.0 / kev) ** 3
+        bhc = BeamHardeningCorrector(spectrum, mu_water, kev)
+
+        weights = spectrum * kev
+        paths = np.linspace(0.5, 40.0, 80)
+        measured = np.array([
+            -np.log(np.sum(weights * np.exp(-mu_water * L)) / np.sum(weights))
+            for L in paths])
+
+        np.testing.assert_allclose(
+            bhc.mu_mono, np.sum(weights * mu_water) / np.sum(weights))
+        np.testing.assert_allclose(
+            bhc.correct(measured), bhc.mu_mono * paths, rtol=2e-3)

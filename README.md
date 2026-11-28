@@ -9,7 +9,7 @@ The DEBISim package includes the following features:
  - Fast and automated generation of randomized baggage CT datasets for target material detection.
  - User-specified baggage data generation using baggage/phantom templates.
  - Generation of single and dual-energy CT X-ray projection data and output images.
- - Support for spiral cone-beam CT scanner geometries typically used in security screening as well as for creating user-specified CT scanner models.
+ - Support for parallel-beam CT scanner models with user-specified geometry.
  - GUI support for both randomized and user-interactive data generation for baggage inspection (lim. access).
  - User-interactive graphical support for generating simulated test cases of 3D baggage CT volumes  (lim. access).
 
@@ -19,10 +19,8 @@ This repository consists of the latest version of our software (DEBISim2.0). The
 
 DEBISim2.0 is a limited access, open-source version of our simulator which is Python3-based and has the following additional features:
 
-- simulation of 2D baggage cross-sections of bags as well as 3D volumetric renderings.
 - controlled generation of metal objects / clutter in baggage scans for studying metal artifact reduction.
 - controlled generation of target materials within simulated bags for X-ray based material detection.
-- simulation of second-order artifacts including ring, motion and scatter artifacts.
 - plotting and analysis of the material-based statistics of the scanned bag during simulation.
 
 To know more about the mechanism behind the simulator, read our supporting research article: '[DEBISim: A simulation pipeline for dual energy CT-based baggage inspection systems](https://content.iospress.com/articles/journal-of-x-ray-science-and-technology/xst200808)'.
@@ -33,7 +31,6 @@ To know more about the mechanism behind the simulator, read our supporting resea
 - CUDA Toolkit (>=v12.0)
 - For GPU Support: PyTorch , pyGpufit 
 - The ASTRA toolbox
-- The FreeCT_wFBP reconstruction library
 
 #### Setup and Installation
 
@@ -89,15 +86,9 @@ cd pyGpufit/dist
 pip install pyGpufit-1.2.0-py2.py3-none-any.whl
 ```
 
-##### FreeCT
-
-- Installing this library allows performing fast FBP reconstructions from Spiral CBCT projection data. The library can be installed from the FreeCT_wFBP [repository](https://engineering.purdue.edu/RVL/debisim/html/attachments/packages/freect.tar.gz). 
-- For reference on installing the library, the user can refer to the compiled package and corresponding [documentation](https://engineering.purdue.edu/RVL/debisim/html/attachments/packages/Documentation.pdf).
-- To run the example scripts using FreeCT would require the addition of a few filters to the FreeCT library. Copy these filters from the `deps/freect/` directory to the location /usr/local/FreeCT/FreeCT_WFBP/resources/filters/ or whichever path has been assigned to the library. Run `sudo make install` again to build the library.
-
 ##### Pre-saved models
 
-The pre-saved custom shapes and phantom shape lists can be downloaded from this [link](https://engineering.purdue.edu/RVL/debisim/html/attachments/github/examples.tar.gz) into the `examples/` directory to run the `simulate_ct_phantoms.sh` script for phantom simulation.
+The pre-saved custom shapes and phantom shape lists can be downloaded from this [link](https://engineering.purdue.edu/RVL/debisim/html/attachments/github/examples.tar.gz) into the `examples/` directory.
 
 Simulation examples for different scanner configurations described in `configs/` directory can be downloaded from this [link](https://engineering.purdue.edu/RVL/debisim/html/attachments/github/results.tar.gz) into the `results/` directory.
 
@@ -107,44 +98,10 @@ Simulation examples for different scanner configurations described in `configs/`
 Baggage datasets can be simulated using DEBISim by running the following command:
 
 ```bash
-python run_dataset_generator.py --config=configs/config_default_parallelbeam_2d.py --sim_dir=results/example_default_parallelbeam_2d/ --num_bags=10
+python run_dataset_generator.py --config=configs/config_default_parallelbeam_3d.py --sim_dir=results/example_default_parallelbeam_3d/ --num_bags=10
 ```
 
 The parameters for running the simulation are specifed in a configuration file `config.py` which provides the details for the scanner setup, the scanner geometry. the X-ray source and the baggage configuration. Examples of config files are provided in the `configs/` directory and can be refered to by the user to create their own configurations for baggage simulation.
-
-##### CT Phantom Simulation
-
-CT Phantoms can be simulated with DEBISim using phantom shape lists provided in `examples/` directory. This is done using:
-
-```bash
-./simulate_ct_phantoms.sh -p acr -o results/simulation_acr/ -s sensation_32
-```
-
-The argument `-p` specifies the phantom (`acr` - ACR Medical Scanning Phantom, `battelle_a` - Battelle A Security Phantom, `battelle_b` - Battelle B Security Phantom) while the argument `-s` specifies the scanner used for simulation (`sensation_32 | definition_as | force | default`).
-
-![](figures/acr_phantom_4.png)
-
-![](figures/battelle.png)
-
-##### Artifact Simulation
-
-A new feature in DEBISim2.0 is the generation of second order artifacts. To test the simulation of these artifacts the following script can be run:
-
-```bash
-./test_simulator_for_artifact_generation.sh -t ring -i results/example_for_artifact_simulation/ -o results/test_ring_artifacts/ -s sensation_32 -z 59 
-```
-
-The argument `-t` specifies the type of artifact (`ring` - Ring artifacts, `motion` - Motion artifacts, `scatter` - Scattering artifacts) while the argument `-z` specifies the slice to be processed. The argument `-i` is used to specify the source simulation directory for motion and scatter artifacts.
-
-
-
-###### Ring Artifacts
-
-![](figures/ring_2.png)
-
-###### Scattering Artifacts
-
-![](figures/scatter_img.png)
 
 The current version of DEBISim 2.0 does not contain the GUI support as in the original DEBISim - to access these, please contact the authors.
 

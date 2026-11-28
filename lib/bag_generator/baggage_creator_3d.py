@@ -19,22 +19,28 @@ __status__    = "Prototype"
 
 # -----------------------------------------------------------------------------
 
+import os
+import pickle
 import random as rdm
-import builtins
+import time
 
+import numpy as np
 import scipy
 import skimage.transform as sktr
 import scipy.ndimage as sptx
 
-from skimage.morphology import *
+from numpy import (argmin, array, array_equal, count_nonzero, cross, dstack,
+                   isscalar, newaxis, sqrt, vstack, zeros)
+from skimage.draw import disk, ellipsoid, polygon
+from skimage.morphology import ball
 from skimage.measure import label
 from tabulate import tabulate
 
-from lib.forward_model.mu_database_handler import *
-from lib.bag_generator.shape_list_handle import *
+from lib import EXAMPLE_DIR
+from lib.forward_model.mu_database_handler import MuDatabaseHandler
+from lib.bag_generator.shape_list_handle import ShapeListHandle
 from lib.misc.stl_loader import load_mesh_file, orient_mask_upright
-
-warnings.filterwarnings('ignore')
+from lib.misc.util import get_logger, save_fits_data
 
 """
 -------------------------------------------------------------------------------
@@ -236,6 +242,9 @@ class Object3D(object):
         self.label = obj_dict['label']
         self.obj_dict = obj_dict.copy()
 
+        # own copy of the pose - it is updated in place during placement
+        obj_pose = np.array(obj_pose)
+
         # For Ellipsoid -------------------------------------------------------
         if self.shape == 'E':
             self.pose = obj_pose
@@ -308,7 +317,7 @@ class Object3D(object):
             self.lqd_material = obj_dict['lqd_param']['lqd_material']
 
         self.data = self.label*self.data
-        self.init_pose = obj_pose
+        self.init_pose = obj_pose.copy()
     # -------------------------------------------------------------------------
 
     def apply_liquid_container_rule(self):
@@ -350,7 +359,7 @@ class Object3D(object):
 
         e_pix = ellipsoid(axes[0], axes[1], axes[2])
 
-        max_axes = builtins.max(e_pix.shape)
+        max_axes = max(e_pix.shape)
         mask = zeros((max_axes, max_axes, max_axes))
         mask_dim = e_pix.shape[0], e_pix.shape[1], e_pix.shape[2]
         start_pt = max_axes - e_pix.shape[0], \
@@ -479,7 +488,7 @@ class Object3D(object):
                              np.rad2deg(t),
                              axes=(2, 0), order=0)
 
-        diff = abs(ctr2-ctr1)
+        diff = np.abs(ctr2-ctr1)
         if diff[0] < 0.01 and diff[1] < 0.01:
             pass
         elif diff[0]<0.01 and diff[1]>0.01: 
@@ -626,7 +635,7 @@ class Object3D(object):
         except:
             mask_2 = ref_image_ctr
 
-        diff = abs(ctr2-ctr1)
+        diff = np.abs(ctr2-ctr1)
 
         if diff[0] < 0.01 and diff[1] < 0.01:
             pass
@@ -915,11 +924,9 @@ class BaggageImage3D(object):
     bb_t                            - thickness of the bag (=3)
     boundary                                - img showing bag boundary only
     data                                    - 3D baggage image
-    end_label                               - highest label values for solid
-                                              object within the bag
     full_bag_vol                            - baggage image with tray and table
-    lqd_count                               - highest label values for liquid
-                                              object within the bag
+    label_count                             - next free label - shared by all
+                                              solid and liquid bodies
     max_dim                                 - maximum possible dimension of an object
     min_dim                                 - minimum possible dimension of an object
     prior_image                             - prior image if any is fed to the class
@@ -933,7 +940,8 @@ class BaggageImage3D(object):
                  logfile=None,
                  gantry_dia=None,
                  prior_image=None,
-                 debug=False):
+                 debug=False,
+                 mm_per_voxel=1.0):
         """
         -----------------------------------------------------------------------
         Constructor.
@@ -946,6 +954,13 @@ class BaggageImage3D(object):
         :param sim_dir:         - simulation directory for saving data
         :param prior_image:     - prior image to be placed in the baggage
                                   image before spawning any objects.
+        :param gantry_dia:      - diameter of the field of view in voxels
+                                  (default: img_vol[0])
+        :param mm_per_voxel:    - in-plane voxel size in mm. Every length
+                                  this class takes in mm (object sizes,
+                                  thicknesses, phantom blocks, STL meshes,
+                                  table / tray / bag offsets) is converted
+                                  to voxels with it
         :return
         -----------------------------------------------------------------------
         """
@@ -955,26 +970,37 @@ class BaggageImage3D(object):
         self.mu_handler = MuDatabaseHandler(debug, logfile)
 
         os.makedirs(sim_dir, exist_ok=True)
-        if gantry_dia is None:           gantry_dia = self.img_vol[0]
+        if gantry_dia is None:           gantry_dia = img_vol[0]
 
         self.sim_dir, self.img_vol, self.prior_image, self.bb_label = \
             sim_dir, img_vol, prior_image, 3
 
         self.debug = debug
+        self.mm_per_voxel = mm_per_voxel
                 
         self.img_ctr, boundary, self.bg_sf_list, full_bag_img, \
-        self.gantry_cavity, bag_bound, bag_mask = \
+        self.gantry_cavity = \
             self.slh.get_bag_background(self.img_vol,
                                         gantry_dia,
-                                        template=None)
+                                        mm_per_voxel=mm_per_voxel)
         
-        self.size = builtins.max(gantry_dia//2, self.img_vol[2])
-        v_bag = np.zeros((self.size, self.size, self.size))
-
-        # add boundary to image -----------------------------------------------
-
         # boundary params
         self.bb_h, self.bb_t = boundary[0], boundary[1]
+
+        # working volume - holds the bag cavity with its boundary walls
+        self.size = max(2*(self.bb_h + self.bb_t), self.img_vol[2])
+        v_bag = np.zeros((self.size, self.size, self.size))
+
+        # z-extent of the cavity (in the working volume) that is exported to
+        # virtual_bag - only the central img_vol[2] slices are copied
+        z_lower = self.size//2 - min(self.bb_h, self.img_vol[2]//2)
+        self.z_bounds = (z_lower,
+                         z_lower + min(2*self.bb_h, self.img_vol[2]))
+
+        # next free label - shared by all the solid and liquid bodies
+        self.label_count = self.bb_label + 1
+
+        # add boundary to image -----------------------------------------------
 
         bag_bound = v_bag.copy()
         
@@ -999,17 +1025,8 @@ class BaggageImage3D(object):
         self.ws_bag     = v_bag     # virtual bag wherein objects are placed
 
         # final bag as output - use this for further processing
-        # full_bag_img and gantry_cavity are (gantry_dia, gantry_dia) which
-        # may differ from img_vol when pixel_size != 1mm.  Resize to match.
-        fbg = full_bag_img
-        if fbg.shape[0] != self.img_vol[0] or fbg.shape[1] != self.img_vol[1]:
-            from skimage.transform import resize
-            fbg = resize(fbg, (self.img_vol[0], self.img_vol[1]),
-                         order=0, preserve_range=True, anti_aliasing=False)
-            self.gantry_cavity = resize(
-                self.gantry_cavity, (self.img_vol[0], self.img_vol[1]),
-                order=0, preserve_range=True, anti_aliasing=False)
-        self.virtual_bag = fbg[:, :, newaxis] * np.ones(self.img_vol)
+        # (full_bag_img and gantry_cavity are drawn in the img_vol frame)
+        self.virtual_bag = full_bag_img[:, :, newaxis] * np.ones(self.img_vol)
 
         if logfile is None: logfile = os.path.join(sim_dir, 
                                                    'virtual_bag_creator.log')
@@ -1031,6 +1048,34 @@ class BaggageImage3D(object):
 
         self.logger.info('\n'+tabulate(print_table, header, tablefmt='psql'))
         self.logger.info('\n')
+    # -------------------------------------------------------------------------
+
+    def _new_label(self):
+        """
+        -----------------------------------------------------------------------
+        Allocate the next free label. Every body in the bag (solid objects,
+        containers and their liquids) takes its label from here so that no
+        two bodies share one.
+
+        :return: label
+        -----------------------------------------------------------------------
+        """
+        label = self.label_count
+        self.label_count += 1
+        return label
+    # -------------------------------------------------------------------------
+
+    def _mm_to_voxels(self, length_mm):
+        """
+        -----------------------------------------------------------------------
+        Convert a length given in mm to a whole number of voxels (rounded to
+        the nearest voxel, at least one).
+
+        :param length_mm:   length in mm
+        :return: length in voxels
+        -----------------------------------------------------------------------
+        """
+        return max(1, int(round(length_mm / self.mm_per_voxel)))
     # -------------------------------------------------------------------------
 
     def replace_boundary_with_stl(self, stl_path, mesh_units='m'):
@@ -1058,7 +1103,7 @@ class BaggageImage3D(object):
 
         # Fit mask into the cavity (2*bb_h per axis) preserving aspect ratio
         cavity = 2 * self.bb_h
-        scale_factor = cavity / builtins.max(mask.shape)
+        scale_factor = cavity / max(mask.shape)
         if scale_factor != 1.0:
             mask = sktr.rescale(mask.astype(float), scale_factor,
                                 order=0, preserve_range=True).astype(bool)
@@ -1110,8 +1155,8 @@ class BaggageImage3D(object):
         :param materials:   ordered list of material names
                             (length must equal grid[0] * grid[1])
         :param grid:        (rows, cols) grid dimensions
-        :param block_size:  diameter of each cylinder in voxels
-        :param gap:         spacing between cylinders in voxels
+        :param block_size:  diameter of each cylinder in mm
+        :param gap:         spacing between cylinders in mm
         :return:            None — mutates self.ws_bag, self.param_file,
                             and self.virtual_bag in place
         -----------------------------------------------------------------------
@@ -1123,6 +1168,10 @@ class BaggageImage3D(object):
                 f"phantom_materials has {len(materials)} entries but "
                 f"grid {grid} requires {n_blocks}")
 
+        # the sizes are given in mm - the grid is laid out in voxels
+        block_size = self._mm_to_voxels(block_size)
+        gap = self._mm_to_voxels(gap) if gap > 0 else 0
+
         # Clear the default bag boundary — phantom needs no bag shell
         self.ws_bag[:] = 0
         self.boundary[:] = 0
@@ -1133,10 +1182,10 @@ class BaggageImage3D(object):
         # When img_vol > size (e.g. 1mm pixel / 512px FOV with size=256),
         # the naive formula produces negative indices that NumPy wraps to the
         # upper half of ws_bag, hiding most cylinders.
-        cx0 = builtins.max(0, self.size // 2 - self.img_vol[0] // 2)
-        cx1 = builtins.min(self.size, self.size // 2 + self.img_vol[0] // 2)
-        cy0 = builtins.max(0, self.size // 2 - self.img_vol[1] // 2)
-        cy1 = builtins.min(self.size, self.size // 2 + self.img_vol[1] // 2)
+        cx0 = max(0, self.size // 2 - self.img_vol[0] // 2)
+        cx1 = min(self.size, self.size // 2 + self.img_vol[0] // 2)
+        cy0 = max(0, self.size // 2 - self.img_vol[1] // 2)
+        cy1 = min(self.size, self.size // 2 + self.img_vol[1] // 2)
         crop_x = cx1 - cx0   # actual voxels available in X within ws_bag
         crop_y = cy1 - cy0   # actual voxels available in Y within ws_bag
 
@@ -1147,13 +1196,13 @@ class BaggageImage3D(object):
 
         usable_x = crop_x - 2 * margin
         usable_y = crop_y - 2 * margin
-        usable = builtins.min(usable_x, usable_y)
+        usable = min(usable_x, usable_y)
 
         if total_x > usable or total_y > usable:
-            max_extent = builtins.max(total_x, total_y)
+            max_extent = max(total_x, total_y)
             scale = usable / max_extent
-            block_size = builtins.max(2, int(block_size * scale))
-            gap = builtins.max(1, int(gap * scale))
+            block_size = max(2, int(block_size * scale))
+            gap = max(1, int(gap * scale))
             total_x = rows * block_size + (rows - 1) * gap
             total_y = cols * block_size + (cols - 1) * gap
             self.logger.info(
@@ -1171,8 +1220,6 @@ class BaggageImage3D(object):
         z_start = z_ctr - block_size // 2
 
         obj_list = []
-        label = self.bb_label + 1         # labels start after bag boundary (3)
-        self.start_label = label
 
         # Pre-compute circular mask for cylinder cross-section
         radius = block_size / 2.0
@@ -1187,6 +1234,7 @@ class BaggageImage3D(object):
         for r in range(rows):
             for c in range(cols):
                 mat = materials[r * cols + c]
+                label = self._new_label()
 
                 px = start_x + r * (block_size + gap)
                 py = start_y + c * (block_size + gap)
@@ -1216,10 +1264,6 @@ class BaggageImage3D(object):
                 self.logger.info(
                     f"  [{r},{c}] label={label} material={mat} "
                     f"pose=({px},{py},{pz})")
-                label += 1
-
-        self.end_label = label
-        self.lqd_count = label
 
         # Finalize virtual_bag from ws_bag using the clamped crop window.
         # If ws_bag is smaller than img_vol (happens when pixel_size < 2mm),
@@ -1277,32 +1321,42 @@ class BaggageImage3D(object):
                                     liquids
         :param lqd_prob:            probabilty of spawning liquid ocntianers
         :param sheet_prob:          probabilty of spawning sheets
-        :param dim_range:           min-max dimensions for shape
+        :param dim_range:           min-max dimensions for shape in mm
         :param number_of_objects:   no. of objects to create -
                                     either scalar  or list of numbers
         :param spawn_sheets:        set to True if sheet objects  are to be
                                     spawned
         :param spawn_liquids:       set to True if liquid objects are to be
                                     spawned
-        :param sheet_dim_list:      allowed thicknesses for sheet objects
+        :param sheet_dim_list:      allowed thicknesses in mm for sheet
+                                    objects and liquid container walls
         :param custom_objects:      list of custom objects if any are to be
                                     added
         :param metal_dict:          dictionary with two keys:
-                                    'metal_amt':    number of metal pixels
-                                    'metal_size':   min and max dimensions for metals
+                                    'metal_amt':    number of metal voxels
+                                    'metal_size':   min and max dimensions for
+                                                    metals in mm
         :param target_dict:         'num_range': min and max number of targets allowed.
                                     'is_liquid': whether target is liquid
         :param stl_pool_config:     optional dict with categorized STL object
                                     pools (bags, threats, fillers). See config
-                                    files for schema.
+                                    files for schema. The meshes are voxelized
+                                    at the voxel size of the bag
+                                    (mm_per_voxel of the constructor).
 
         :return:                    list of 3D objects
         -----------------------------------------------------------------------
         """
 
+        # all the sizes are given in mm - convert them to voxels once
+        min_dim, max_dim = [self._mm_to_voxels(d) for d in dim_range]
+        sheet_dim_list = [self._mm_to_voxels(t) for t in sheet_dim_list]
+        metal_size = metal_dict['metal_size']
+        if metal_size is not None:
+            metal_size = [self._mm_to_voxels(d) for d in metal_size]
+
         # record min and max dimensions
-        self.min_dim, self.max_dim  = dim_range
-        min_dim, max_dim = dim_range
+        self.min_dim, self.max_dim = min_dim, max_dim
 
         non_metal_list = [x for x in material_list 
                           if x not in self.mu_handler.metals]
@@ -1329,6 +1383,25 @@ class BaggageImage3D(object):
         pose_diff = pose_range[1] - pose_range[0]
         self.pose_range = pose_range
 
+        # z-poses are sampled over the exported slab only (see self.z_bounds)
+        z_pose_diff = max(
+            0, self.z_bounds[1] - self.min_dim*2 - self.z_bounds[0])
+
+        def random_pose(drop_dim):
+            """
+            ---------------------------------------------------------------
+            Random pose at the top of the bag (as if falling into bag).
+
+            :param drop_dim:    offset of the pose from the top of the bag
+            :return: pose array
+            ---------------------------------------------------------------
+            """
+            return array([
+                int(pose_range[0] + drop_dim),
+                int(np.random.rand() * pose_diff + pose_range[0]),
+                int(np.random.rand() * z_pose_diff + self.z_bounds[0])
+            ])
+
         number_of_objects = np.random.choice(number_of_objects) \
                             if not isscalar(number_of_objects) \
                             else number_of_objects
@@ -1337,27 +1410,20 @@ class BaggageImage3D(object):
 
         orig_metal_amt = metal_dict['metal_amt']
 
-        # calculate starting and ending label and as well as starting
-        # label for liquids
-
-        self.start_label = self.bb_label + 1
-        self.end_label = self.start_label + number_of_objects
-        self.lqd_count = self.end_label
+        # number of primitive objects - reduced by the number of STL objects
+        n_primitives = number_of_objects
 
         # =================================================================
         # STL Pool Generation Phases
         # =================================================================
         if stl_pool_config is not None:
-            # mm_per_voxel: real-world size of each scene voxel (default 1.0
-            # i.e. 1 voxel = 1 mm).  STL meshes are voxelized at this pitch
-            # so their native dimensions (assumed mm) map correctly into the
-            # scene grid.
+            # STL meshes are voxelized at the voxel size of the bag
+            # (self.mm_per_voxel) so that their native dimensions map
+            # correctly into the scene grid.
             # Legacy fallback: if voxel_resolution is set, use the old
             # normalised-size mode instead.
-            mm_per_voxel = stl_pool_config.get('mm_per_voxel', 1.0)
             mesh_units = stl_pool_config.get('mesh_units', 'm')
             voxel_res = stl_pool_config.get('voxel_resolution', None)
-            label_idx = self.start_label
 
             # Phase 0: Replace bag boundary with STL bag shape
             # use_stl_bag: True = always use random STL bag, False = never,
@@ -1379,7 +1445,7 @@ class BaggageImage3D(object):
                                     lqd_flag=False, lqd_param=None):
                 mask = load_mesh_file(pool_file,
                                       target_voxel_size=voxel_res,
-                                      mm_per_voxel=mm_per_voxel,
+                                      mm_per_voxel=self.mm_per_voxel,
                                       mesh_units=mesh_units)
 
                 if lqd_flag:
@@ -1395,7 +1461,7 @@ class BaggageImage3D(object):
                 # If the object is larger than the bag cavity, scale
                 # it down to fit (preserving aspect ratio)
                 cavity = 2 * self.bb_h
-                max_obj_dim = builtins.max(mask.shape)
+                max_obj_dim = max(mask.shape)
                 if max_obj_dim > cavity:
                     fit_scale = (cavity - 4) / max_obj_dim  # -4 for margin
                     mask = sktr.rescale(mask.astype(float), fit_scale,
@@ -1421,15 +1487,11 @@ class BaggageImage3D(object):
                     obj_material=mat, label=label_id,
                     lqd_flag=lqd_flag, lqd_param=lqd_param)
 
-                c_pose = array([
-                    int(pose_range[0] + max_dim),
-                    int(np.random.rand() * pose_diff + pose_range[0]),
-                    int(np.random.rand() * pose_diff + pose_range[0])
-                ])
+                c_pose = random_pose(max_dim)
 
                 self.logger.info(
                     f"  STL native size: {mask.shape} voxels "
-                    f"(~{array(mask.shape)*mm_per_voxel} mm)")
+                    f"(~{array(mask.shape)*self.mm_per_voxel} mm)")
 
                 return Object3D(obj_dict=obj_dict, obj_pose=c_pose)
 
@@ -1455,11 +1517,11 @@ class BaggageImage3D(object):
                 for _ in range(count):
                     pool_file = np.random.choice(cat_pool)
                     mat = np.random.choice(cat_materials, p=cat_pdf)
-                    obj = _create_pool_object(pool_file, mat, label_idx)
+                    obj = _create_pool_object(pool_file, mat,
+                                              self._new_label())
                     obj.obj_dict['category'] = cat_name
                     obj.obj_dict['threat'] = True
                     obj_list.append(obj)
-                    label_idx += 1
                     target_counter += 1
                     self.logger.info(
                         f"STL threat ({cat_name}): {pool_file}, "
@@ -1478,11 +1540,11 @@ class BaggageImage3D(object):
                 for _ in range(count):
                     pool_file = np.random.choice(filler_pool)
                     mat = np.random.choice(filler_materials, p=filler_pdf)
-                    obj = _create_pool_object(pool_file, mat, label_idx)
+                    obj = _create_pool_object(pool_file, mat,
+                                              self._new_label())
                     obj.obj_dict['category'] = 'filler'
                     obj.obj_dict['threat'] = False
                     obj_list.append(obj)
-                    label_idx += 1
                     self.logger.info(
                         f"STL filler: {pool_file}, material={mat}")
 
@@ -1511,31 +1573,26 @@ class BaggageImage3D(object):
                         lqd_level=np.random.random() * 0.5 + 0.4,
                         lqd_material=lqd_mat,
                         cntr_thickness=np.random.choice(sheet_dim_list),
-                        lqd_label=self.lqd_count
+                        lqd_label=self._new_label()
                     )
-                    self.lqd_count += 1
 
                     obj = _create_pool_object(
-                        pool_file, cntr_mat, label_idx,
+                        pool_file, cntr_mat, self._new_label(),
                         lqd_flag=True, lqd_param=lqd_param)
                     obj.obj_dict['category'] = 'liquid_container'
                     obj.obj_dict['threat'] = False
                     obj_list.append(obj)
-                    label_idx += 1
                     self.logger.info(
                         f"STL liquid container: {pool_file}, "
                         f"container={cntr_mat}, liquid={lqd_mat}")
 
             # Adjust remaining primitives count
             stl_obj_count = len(obj_list)
-            remaining = number_of_objects - stl_obj_count
-            self.start_label = label_idx
-            self.end_label = self.start_label + builtins.max(0, remaining)
-            self.lqd_count = self.end_label
+            n_primitives = max(0, number_of_objects - stl_obj_count)
 
             self.logger.info(
                 f"STL pool: {stl_obj_count} objects created, "
-                f"{builtins.max(0, remaining)} primitives remaining")
+                f"{n_primitives} primitives remaining")
 
         # =================================================================
 
@@ -1545,8 +1602,83 @@ class BaggageImage3D(object):
             rdm.shuffle(obj_list)
             return obj_list
 
+        # =====================================================================
+        def change_object_material(c_geom, cshape, label, pose,
+                                   material_type='nonmetal',
+                                   contains_liquid=False):
+            """
+            -------------------------------------------------------------------
+            Create the SL dictionary and Object3D instance for the given
+            geometry with a newly selected material. (the material is always
+            non-metallic)
+
+            :param c_geom:          geometric parameters of the object
+            :param cshape:          shape of the object
+            :param label:           label of the object
+            :param pose:            initial pose of the object
+            :param material_type:   {nonmetal | target | nontarget}
+            :param contains_liquid: if liquid-filled container
+            :return:
+            -------------------------------------------------------------------
+            """
+
+            if material_type=='nonmetal':
+                curr_mat = np.random.choice(non_target_list)
+            elif material_type=='target' and not contains_liquid:
+                curr_mat = np.random.choice(target_list)
+            elif material_type=='nontarget':
+                curr_mat = np.random.choice(non_target_list)
+            else:
+                curr_mat = np.random.choice(non_target_list)
+
+            if contains_liquid:
+
+                if target_dict['is_liquid']:
+                    lqd_material = np.random.choice(lqd_target_list)
+                else:
+                    lqd_material = np.random.choice(lqd_non_target_list)
+
+                lqd_param = dict(
+                    lqd_level=np.random.random() * 0.5 + 0.4,
+                    lqd_material=lqd_material,
+                    cntr_thickness=np.random.choice(sheet_dim_list),
+                    lqd_label=self._new_label()
+                )
+
+                if curr_mat in target_list:
+                    curr_mat = np.random.choice(non_target_list_m)
+
+                # Create SL dictionary for the object with liquid
+                obj_dict = self.slh.create_sim_object(
+                    geom=c_geom,
+                    shape=cshape,
+                    obj_material=curr_mat,
+                    label=label,
+                    lqd_flag=True,
+                    lqd_param=lqd_param
+                )
+            else:
+                obj_dict = self.slh.create_sim_object(
+                    geom=c_geom,
+                    shape=cshape,
+                    obj_material=curr_mat,
+                    label=label,
+                )
+
+            # Create an Object3D instance for the current SL dictionary
+            curr_obj = Object3D(
+                obj_dict=obj_dict,
+                obj_pose=pose
+            )
+
+            return obj_dict, curr_obj
+        # =====================================================================
+
         # iterate for the number of objects specified
-        for i in range(self.start_label, self.end_label):
+        for _ in range(n_primitives):
+
+            # label for the object
+            c_label = self._new_label()
 
             # select material for the object
             c_mat = np.random.choice(material_list, p=material_pdf)
@@ -1555,9 +1687,9 @@ class BaggageImage3D(object):
             # selecting shape
 
             # =====================================================
-            if c_mat in self.mu_handler.metals and (metal_dict['metal_size'] is not None):
-                min_dim = metal_dict['metal_size'][0]
-                max_dim = metal_dict['metal_size'][1]
+            if c_mat in self.mu_handler.metals and (metal_size is not None):
+                min_dim = metal_size[0]
+                max_dim = metal_size[1]
                 diff_dim = max_dim-min_dim
 
             else:
@@ -1616,7 +1748,8 @@ class BaggageImage3D(object):
                 c_geom['rot']    = np.random.rand(3)*90
                 c_geom['scale']  = np.random.rand()*1.0 + 0.5
                 c_geom['src']    = np.random.choice(custom_objects)
-                c_geom['mask']   = load_mesh_file(c_geom['src'])
+                c_geom['mask']   = load_mesh_file(
+                    c_geom['src'], mm_per_voxel=self.mm_per_voxel)
             # =================================================================
 
             # if liquids are to be spawned randomly choose the object to be a
@@ -1627,11 +1760,7 @@ class BaggageImage3D(object):
                             and spawn_liquids
 
             # assign random pose at the top of the bag (as if falling into bag)
-            c_pose = array([
-                int(pose_range[0] + max_dim),
-                int(np.random.rand() * pose_diff + pose_range[0]),
-                int(np.random.rand() * pose_diff + pose_range[0])
-            ])
+            c_pose = random_pose(max_dim)
 
             # =================================================================
             # if liquid_option is True, select liquid parameters
@@ -1641,9 +1770,8 @@ class BaggageImage3D(object):
                     lqd_level=np.random.random()*0.5+0.4,
                     lqd_material=np.random.choice(liquid_list, p=liquid_pdf),
                     cntr_thickness=np.random.choice(sheet_dim_list),
-                    lqd_label=self.lqd_count
+                    lqd_label=self._new_label()
                 )
-                self.lqd_count += 1
 
                 if lqd_param['lqd_material'] in lqd_target_list:
                     if target_dict['num_range'] is not None \
@@ -1660,7 +1788,7 @@ class BaggageImage3D(object):
                     geom=c_geom,
                     shape=cshape,
                     obj_material=c_mat,
-                    label=i,
+                    label=c_label,
                     lqd_flag=True,
                     lqd_param=lqd_param
                 )
@@ -1671,7 +1799,7 @@ class BaggageImage3D(object):
                     geom=c_geom,
                     shape=cshape,
                     obj_material=c_mat,
-                    label=i,
+                    label=c_label,
                 )
             # =================================================================
 
@@ -1686,80 +1814,14 @@ class BaggageImage3D(object):
             # =================================================================
 
             # =================================================================
-            def change_object_material(material_type='nonmetal',
-                                       contains_liquid=False):
-                """
-                ---------------------------------------------------------------
-                Change the object material for the SL odictionary and Object3D
-                instance. (the material is always non-metallic)
-
-                :param material_type: {nonmetal | target | nontarget}
-                :param contains_liquid: if liquid-filled container
-                :return: 
-                ---------------------------------------------------------------
-                """
-
-                if material_type=='nonmetal':
-                    curr_mat = np.random.choice(non_target_list)
-                elif material_type=='target' and not contains_liquid:
-                    curr_mat = np.random.choice(target_list)
-                elif material_type=='nontarget':
-                    curr_mat = np.random.choice(non_target_list)
-                else:
-                    curr_mat = np.random.choice(non_target_list)
-
-                if contains_liquid:
-
-                    if target_dict['is_liquid']:
-                        lqd_material = np.random.choice(lqd_target_list)
-                    else:
-                        lqd_material = np.random.choice(lqd_non_target_list)
-
-                    lqd_param = dict(
-                        lqd_level=np.random.random() * 0.5 + 0.4,
-                        lqd_material=lqd_material,
-                        cntr_thickness=np.random.choice(sheet_dim_list),
-                        lqd_label=self.lqd_count
-                    )
-                    self.lqd_count += 1
-
-                    if curr_mat in target_list:
-                        curr_mat = np.random.choice(non_target_list_m)
-
-                    # Create SL dictionary for the object with liquid
-                    obj_dict = self.slh.create_sim_object(
-                        geom=c_geom,
-                        shape=cshape,
-                        obj_material=curr_mat,
-                        label=i,
-                        lqd_flag=True,
-                        lqd_param=lqd_param
-                    )
-                else:
-                    obj_dict = self.slh.create_sim_object(
-                        geom=c_geom,
-                        shape=cshape,
-                        obj_material=curr_mat,
-                        label=i,
-                    )
-
-                # Create an Object3D instance for the current SL dictionary
-                curr_obj = Object3D(
-                    obj_dict=obj_dict,
-                    obj_pose=c_pose
-                )
-
-                return obj_dict, curr_obj
-            # =================================================================
-
-            # =================================================================
             # Adjusting for too many targets
             if target_dict['num_range'] is not None \
                     and target_counter==target_dict['num_range'][1] \
                     and c_mat in target_list:
                 self.logger.info("Maximum number of Targets reached!")
-                obj_dict, curr_obj = change_object_material('nontarget',
-                                                            target_dict['is_liquid'])
+                obj_dict, curr_obj = change_object_material(
+                    c_geom, cshape, c_label, c_pose,
+                    'nontarget', target_dict['is_liquid'])
             # =================================================================
 
             # =================================================================
@@ -1775,7 +1837,8 @@ class BaggageImage3D(object):
                 if orig_metal_amt<=2.25e2:
                     self.logger.info("Metal Voxels Exhausted. "
                                      "Changed material")
-                    obj_dict, curr_obj = change_object_material()
+                    obj_dict, curr_obj = change_object_material(
+                        c_geom, cshape, c_label, c_pose)
 
                 elif orig_metal_amt >= obj_amt:
                     orig_metal_amt -= obj_amt
@@ -1784,7 +1847,8 @@ class BaggageImage3D(object):
 
                 else:
                     if curr_obj.obj_dict['lqd_flag']:
-                        obj_dict, curr_obj = change_object_material()
+                        obj_dict, curr_obj = change_object_material(
+                            c_geom, cshape, c_label, c_pose)
 
                     else:
                         cnt = 0
@@ -1794,7 +1858,8 @@ class BaggageImage3D(object):
                             cnt +=1
 
                         if 2.25e2 > obj_amt:
-                            obj_dict, curr_obj = change_object_material()
+                            obj_dict, curr_obj = change_object_material(
+                                c_geom, cshape, c_label, c_pose)
 
                         else:
                             orig_metal_amt -= obj_amt
@@ -1883,10 +1948,13 @@ class BaggageImage3D(object):
                     c_geom['rot']    = np.random.rand(3)*90
                     c_geom['scale']  = np.random.rand()*1.0 + 0.5
                     c_geom['src']    = np.random.choice(custom_objects)
-                    c_geom['mask']   = load_mesh_file(c_geom['src'])
+                    c_geom['mask']   = load_mesh_file(
+                        c_geom['src'], mm_per_voxel=self.mm_per_voxel)
 
-                obj_dict, curr_obj = change_object_material('target',
-                                                            target_dict['is_liquid'])
+                # every extra target is a new body: own label and pose
+                obj_dict, curr_obj = change_object_material(
+                    c_geom, cshape, self._new_label(), random_pose(max_dim),
+                    'target', target_dict['is_liquid'])
                 curr_obj.obj_dict['category'] = 'primitive_target'
                 curr_obj.obj_dict['threat'] = True
                 obj_list.append(curr_obj)
@@ -1975,9 +2043,9 @@ class BaggageImage3D(object):
         z0_v, z1_v = ctr_v[2] - bb, ctr_v[2] + bb
 
         # Clamp destination to virtual_bag shape
-        x0_v, x1_v = builtins.max(x0_v, 0), builtins.min(x1_v, vb.shape[0])
-        y0_v, y1_v = builtins.max(y0_v, 0), builtins.min(y1_v, vb.shape[1])
-        z0_v, z1_v = builtins.max(z0_v, 0), builtins.min(z1_v, vb.shape[2])
+        x0_v, x1_v = max(x0_v, 0), min(x1_v, vb.shape[0])
+        y0_v, y1_v = max(y0_v, 0), min(y1_v, vb.shape[1])
+        z0_v, z1_v = max(z0_v, 0), min(z1_v, vb.shape[2])
 
         # Matching source region in ws_bag
         x0_w = ctr_w - bb + (x0_v - (ctr_v[0] - bb))
@@ -1992,9 +2060,26 @@ class BaggageImage3D(object):
 
         self.virtual_bag = self.virtual_bag*self.gantry_cavity[:,:,newaxis]
 
+        # labels that made it into the exported volume - objects are only
+        # written within the copied cavity block
+        present = np.flatnonzero(np.bincount(
+            self.virtual_bag[x0_v:x1_v, y0_v:y1_v, z0_v:z1_v]
+                .astype(np.intp).ravel()))
+
         param_file = self.bg_sf_list
 
         for bag_obj in obj_list:
+
+            # objects without a single voxel in the bag (cropped, outside
+            # the field of view or overwritten) are left out of the list
+            obj_labels = [bag_obj.obj_dict['label']]
+            if bag_obj.lqd_flag:
+                obj_labels.append(bag_obj.obj_dict['lqd_param']['lqd_label'])
+
+            if not np.isin(obj_labels, present).any():
+                self.logger.info(f"Object with label {obj_labels[0]} has no "
+                                 f"voxels in the bag - removed from list")
+                continue
 
             if bag_obj.shape in ['E', 'B', 'S', 'M']:
 
@@ -2130,15 +2215,17 @@ class BaggageImage3D(object):
             bag_obj.dim[1] -= pose_diff_0
             bag_obj.data = bag_obj.data[:, : bag_obj.dim[1], :]
 
-        # Adjust along z-axis -------------------------------------------------
-        if bag_obj.pose[2] <= lower_bound:
-            pose_diff_0 = lower_bound - bag_obj.pose[2]
-            bag_obj.pose[2] = lower_bound
+        # Adjust along z-axis (limited to the exported slab) ------------------
+        z_lower, z_upper = self.z_bounds
+
+        if bag_obj.pose[2] <= z_lower:
+            pose_diff_0 = z_lower - bag_obj.pose[2]
+            bag_obj.pose[2] = z_lower
             bag_obj.dim[2] -= pose_diff_0
             bag_obj.data = bag_obj.data[:, :, -bag_obj.dim[2] :]
 
-        if bag_obj.pose[2]+bag_obj.dim[2] >= upper_bound:
-            pose_diff_0 = bag_obj.pose[2]+bag_obj.dim[2] - upper_bound
+        if bag_obj.pose[2]+bag_obj.dim[2] >= z_upper:
+            pose_diff_0 = bag_obj.pose[2]+bag_obj.dim[2] - z_upper
             bag_obj.dim[2] -= pose_diff_0
             bag_obj.data = bag_obj.data[:, :, : bag_obj.dim[2]]
 
@@ -2293,7 +2380,7 @@ class BaggageImage3D(object):
             row_ind = np.copy(row_zeros_mid_pt)
 
             row_zeros_mid_pt -= mid_pt[0]
-            mid_pt = array([row_ind[argmin(abs(row_zeros_mid_pt))],
+            mid_pt = array([row_ind[argmin(np.abs(row_zeros_mid_pt))],
                             mid_pt[1],
                             mid_pt[2]])
 
@@ -2335,7 +2422,12 @@ class BaggageImage3D(object):
         curve_pts[:, 0] = curve_pts[:, 0] + int(bag_obj.pose[0])
         curve_pts[:, 1] = curve_pts[:, 1] + int(bag_obj.pose[1])
         curve_pts[:, 2] = curve_pts[:, 2] + int(bag_obj.pose[2])
-        curve_pts = np.clip(curve_pts, 0, 2*self.bb_h-1)
+        # keep the corners within the bag cavity (z: the exported slab)
+        lower_bound = self.size//2-self.bb_h
+        upper_bound = self.size//2+self.bb_h
+        curve_pts = np.clip(curve_pts,
+                            [lower_bound, lower_bound, self.z_bounds[0]],
+                            [upper_bound-1, upper_bound-1, self.z_bounds[1]-1])
 
         # adjust endpoints so that they don't overlap
         for c_pt_no in range(3):
@@ -2346,7 +2438,7 @@ class BaggageImage3D(object):
                 free_pt = free_pt_ind.copy()
                 free_pt -= curve_pts[c_pt_no, 0]
                 curve_pts[c_pt_no,:] = \
-                    array([free_pt_ind[argmin(abs(free_pt))],
+                    array([free_pt_ind[argmin(np.abs(free_pt))],
                            curve_pts[c_pt_no, 1],
                            curve_pts[c_pt_no, 2]])
 

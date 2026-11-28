@@ -1,8 +1,6 @@
 """
 Tests verifying that in-memory I/O optimizations work correctly:
   - Async FITS writes don't block the pipeline
-  - Raw sinogram stashing (_raw_sinograms) survives run_fwd_model
-  - Scatter method accepts sinogram_buffer to avoid disk re-read
   - DICOM recon image cache is set for both single and dual spectrum
 """
 
@@ -172,91 +170,6 @@ class TestPipelineConstructor:
         p = DEBISimPipeline(sim_path, scanner, xray)
         assert hasattr(p, 'logger')
         assert p.logger is not None
-
-
-# ===========================================================================
-# Raw sinogram stashing (run_fwd_model)
-# ===========================================================================
-
-class TestRawSinogramStash:
-    """Verify that run_fwd_model stashes _raw_sinograms for the motion
-    artifact interleaving path to consume."""
-
-    def _make_pipeline_mock(self, num_spectra):
-        """Create a MagicMock with enough attributes for run_fwd_model."""
-        import torch
-        pipeline = mock.MagicMock()
-        pipeline.xray_source_model = {'num_spectra': num_spectra}
-        return pipeline
-
-    def test_raw_sinograms_attribute_set(self):
-        """After run_fwd_model, self._raw_sinograms should be a list of
-        numpy arrays (one per spectrum)."""
-        from src.debisim_pipeline import DEBISimPipeline
-
-        pipeline = self._make_pipeline_mock(num_spectra=2)
-
-        fake_sino1 = np.random.rand(4, 64, 32).astype(np.float32)
-        fake_sino2 = np.random.rand(4, 64, 32).astype(np.float32)
-        pipeline.generate_polychromatic_ct_projection = mock.MagicMock(
-            side_effect=[fake_sino1, fake_sino2])
-
-        DEBISimPipeline.run_fwd_model(pipeline)
-
-        assert hasattr(pipeline, '_raw_sinograms')
-        assert len(pipeline._raw_sinograms) == 2
-        np.testing.assert_array_equal(pipeline._raw_sinograms[0], fake_sino1)
-        np.testing.assert_array_equal(pipeline._raw_sinograms[1], fake_sino2)
-
-    def test_raw_sinograms_single_spectrum(self):
-        """Single spectrum: _raw_sinograms should have length 1."""
-        from src.debisim_pipeline import DEBISimPipeline
-
-        pipeline = self._make_pipeline_mock(num_spectra=1)
-
-        fake_sino = np.random.rand(4, 64, 32).astype(np.float32)
-        pipeline.generate_polychromatic_ct_projection = mock.MagicMock(
-            return_value=fake_sino)
-
-        DEBISimPipeline.run_fwd_model(pipeline)
-
-        assert len(pipeline._raw_sinograms) == 1
-
-
-# ===========================================================================
-# Scatter buffer passthrough
-# ===========================================================================
-
-class TestScatterBufferPassthrough:
-    """Verify that add_scatter_to_ct_projection_slice uses the provided
-    sinogram_buffer instead of reading from disk."""
-
-    def test_sinogram_buffer_avoids_disk_read(self, sinogram_3d):
-        """When sinogram_buffer is provided, no file I/O should occur."""
-        from src.debisim_pipeline import DEBISimPipeline
-
-        pipeline = mock.MagicMock()
-        pipeline.f_loc = {'sino_file': '/nonexistent/sino_%i.fits.gz'}
-
-        slice_no = 2
-
-        # Call the real method — only the initial buffer selection runs
-        # before it hits scatter_sim setup which we don't need.
-        # We verify the sino attribute is set from the buffer.
-        try:
-            DEBISimPipeline.add_scatter_to_ct_projection_slice(
-                pipeline,
-                sinogram_buffer=sinogram_3d,
-                slice_no=slice_no,
-                spectrum=1,
-            )
-        except Exception:
-            # The method will fail at scatter setup (ScatterSimulator etc.)
-            # but self.sino should already be set from the buffer.
-            pass
-
-        np.testing.assert_array_equal(
-            pipeline.sino, sinogram_3d[slice_no, :, :])
 
 
 # ===========================================================================

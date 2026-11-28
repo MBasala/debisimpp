@@ -73,33 +73,14 @@ class TestHUCalibration:
         assert 0.10 < w['lac_2'] < 0.30, \
             f"lac_2={w['lac_2']:.4f} outside expected range [0.10, 0.30]"
 
-    def test_hardcoded_mu_w_does_not_match_computed(self):
-        """Proves that the old hardcoded mu_w values are WRONG for these
-        spectra — this is the root cause of the HU bias we observed."""
-        from lib.forward_model.mu_database_handler import MuDatabaseHandler
+    def test_default_template_uses_computed_water_lac(self):
+        """The shipped parallel-beam template must not override the water
+        LAC with spectrum-independent constants, nor rescale the ASTRA
+        reconstruction."""
         from lib.forward_model.scanner_template import default_scanner_parallel
-        import os
 
-        mu = MuDatabaseHandler()
-        spectra_dir = os.path.join(
-            os.path.dirname(__file__), '..', 'include', 'spectra')
-        spec_130 = os.path.join(spectra_dir, 'example_spectrum_130kV.txt')
-        spec_95 = os.path.join(spectra_dir, 'example_spectrum_95kV.txt')
-
-        if not os.path.exists(spec_130):
-            pytest.skip("Spectrum files not available")
-
-        spectra = [np.loadtxt(spec_130)[:120, 1],
-                   np.loadtxt(spec_95)[:85, 1]]
-        mu.calculate_lac_hu_values('water', spectra)
-        computed = mu.material('water')
-
-        hardcoded = default_scanner_parallel.recon_params['mu_w']
-        assert hardcoded is not None, "default scanner should have hardcoded mu_w"
-
-        # These should NOT match — proving the hardcoded values are stale
-        assert abs(computed['lac_1'] - hardcoded['lac_1']) > 0.01, \
-            "Hardcoded lac_1 unexpectedly matches computed — test premise invalid"
+        assert default_scanner_parallel.recon_params['mu_w'] is None
+        assert default_scanner_parallel.recon_params['img_scale'] == 1.0
 
     def test_img_scale_is_unity(self):
         """img_scale should be 1.0 for all pixel sizes.

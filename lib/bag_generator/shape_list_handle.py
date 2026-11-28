@@ -16,9 +16,8 @@ __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
 __status__    = "Prototype"
 # ------------------------------------------------------------------------------
 
-from lib.misc.util import *
-from lib.misc.ctlib import *
-from skimage.draw import *
+from numpy import array, zeros
+from skimage.draw import disk, polygon
 
 """
 -------------------------------------------------------------------------------
@@ -252,17 +251,21 @@ class ShapeListHandle(object):
                            gantry_dia,
                            has_tray=True,
                            materials=None,
-                           template=2):
+                           mm_per_voxel=1.0):
         """
         -----------------------------------------------------------------------
         Produces the cross section image with the bag boundary, the table and
         the tray.
 
-        :param vol_dim:         dimensions of the scanned volume
-        :param gantry_dia:      gantry diameter - preferably the the size of
-                                the cross section vol_dim[0] or vol_dim[1]
+        :param vol_dim:         dimensions of the scanned volume (voxels)
+        :param gantry_dia:      diameter of the field of view in voxels -
+                                preferably the size of the cross section
+                                vol_dim[0] or vol_dim[1]
         :param has_tray:        if table+tray are to be added
         :param materials:       materials for the bag objects
+        :param mm_per_voxel:    in-plane voxel size in mm - the table, tray
+                                and bag outline are specified in mm and
+                                converted to voxels with it
         :return:
         -----------------------------------------------------------------------
         """
@@ -274,11 +277,16 @@ class ShapeListHandle(object):
                          2:'polystyrene',
                          3:'neoprene'}
 
-        bag_bg_img = zeros((gantry_dia, gantry_dia))
-        gantry_x, gantry_y = disk(center=(gantry_dia//2,
-                                    gantry_dia//2),
+        # everything is drawn in the voxel frame of the scanned volume with
+        # the field of view centred in the cross section
+        img_shape = (vol_dim[0], vol_dim[1])
+        fov_origin = vol_dim[0]//2 - gantry_dia//2
+
+        bag_bg_img = zeros(img_shape)
+        gantry_x, gantry_y = disk(center=(vol_dim[0]//2,
+                                    vol_dim[1]//2),
                                     radius=gantry_dia//2*0.9,
-                                    shape=(gantry_dia, gantry_dia))
+                                    shape=img_shape)
         gantry_cavity = bag_bg_img.copy()
         gantry_cavity[gantry_x, gantry_y] = 1
 
@@ -286,95 +294,80 @@ class ShapeListHandle(object):
 
         # Bag Boundary --------------------------------------------------------
 
-        if template is None:
+        def mm2vox(length_mm):
+            return int(round(length_mm / mm_per_voxel))
 
-            bb_h, bb_t = gantry_dia//4-1, 3
+        bb_h, bb_t = gantry_dia//4-1, max(1, mm2vox(3))
 
-            img_ctr = [int(vol_dim[0] * 0.8) - bb_h - 42,
-                       int(vol_dim[1] / 2),
-                       int(vol_dim[2] / 2)]
+        img_ctr = [fov_origin + int(gantry_dia * 0.8) - bb_h - mm2vox(42),
+                   int(vol_dim[1] / 2),
+                   int(vol_dim[2] / 2)]
 
-            bag_in_pts = array([
-                [img_ctr[0] - bb_h, img_ctr[1] - bb_h],
-                [img_ctr[0] + bb_h, img_ctr[1] - bb_h],
-                [img_ctr[0] + bb_h, img_ctr[1] + bb_h],
-                [img_ctr[0] - bb_h, img_ctr[1] + bb_h],
-                [img_ctr[0] - bb_h - 40, img_ctr[1] + bb_h - 60],
-                [img_ctr[0] - bb_h - 40, img_ctr[1] - bb_h + 60]
-            ])
+        # height and lateral inset of the tapered top of the bag
+        top_h, top_in = mm2vox(40), mm2vox(60)
 
-            bag_out_pts = array([
-                [img_ctr[0] - bb_h - bb_t, img_ctr[1] - bb_h - bb_t],
-                [img_ctr[0] + bb_h + bb_t, img_ctr[1] - bb_h - bb_t],
-                [img_ctr[0] + bb_h + bb_t, img_ctr[1] + bb_h + bb_t],
-                [img_ctr[0] - bb_h - bb_t, img_ctr[1] + bb_h + bb_t],
-                [img_ctr[0] - bb_h - bb_t - 40, img_ctr[1] + bb_h + bb_t - 60],
-                [img_ctr[0] - bb_h - bb_t - 40, img_ctr[1] - bb_h - bb_t + 60]
-            ])
+        bag_in_pts = array([
+            [img_ctr[0] - bb_h, img_ctr[1] - bb_h],
+            [img_ctr[0] + bb_h, img_ctr[1] - bb_h],
+            [img_ctr[0] + bb_h, img_ctr[1] + bb_h],
+            [img_ctr[0] - bb_h, img_ctr[1] + bb_h],
+            [img_ctr[0] - bb_h - top_h, img_ctr[1] + bb_h - top_in],
+            [img_ctr[0] - bb_h - top_h, img_ctr[1] - bb_h + top_in]
+        ])
 
-            rr, cc = polygon(bag_out_pts[:, 0], bag_out_pts[:, 1])
-            bag_bg_img[rr, cc] = 3
+        bag_out_pts = array([
+            [img_ctr[0] - bb_h - bb_t, img_ctr[1] - bb_h - bb_t],
+            [img_ctr[0] + bb_h + bb_t, img_ctr[1] - bb_h - bb_t],
+            [img_ctr[0] + bb_h + bb_t, img_ctr[1] + bb_h + bb_t],
+            [img_ctr[0] - bb_h - bb_t, img_ctr[1] + bb_h + bb_t],
+            [img_ctr[0] - bb_h - bb_t - top_h, img_ctr[1] + bb_h + bb_t - top_in],
+            [img_ctr[0] - bb_h - bb_t - top_h, img_ctr[1] - bb_h - bb_t + top_in]
+        ])
 
-            rr, cc = polygon(bag_in_pts[:, 0], bag_in_pts[:, 1])
-            bag_bg_img[rr, cc] = 0
+        rr, cc = polygon(bag_out_pts[:, 0], bag_out_pts[:, 1],
+                         shape=img_shape)
+        bag_bg_img[rr, cc] = 3
 
-            # ---------------------------------------------------------------------
+        rr, cc = polygon(bag_in_pts[:, 0], bag_in_pts[:, 1],
+                         shape=img_shape)
+        bag_bg_img[rr, cc] = 0
 
-            # Tray ----------------------------------------------------------------
-
-            # if has_tray:
-            #
-            bag_base = img_ctr[0] + bb_h + bb_t + 2
-            tray_h = 5
-
-            tray_pts = array([
-                [bag_base - 120,      img_ctr[1] - (bb_h+20) - 70 - tray_h],
-                [bag_base + tray_h,   img_ctr[1] - (bb_h+20)],
-                [bag_base + tray_h,   img_ctr[1] + (bb_h+20)],
-                [bag_base - 120,      img_ctr[1] + (bb_h+20) + 70 + tray_h],
-                [bag_base - 120,      img_ctr[1] + (bb_h+20) + 70 - tray_h],
-                [bag_base,            img_ctr[1] + (bb_h+20)],
-                [bag_base,            img_ctr[1] - (bb_h+20)],
-                [bag_base - 120,      img_ctr[1] - (bb_h+20) - 70 + tray_h]
-            ])
-            rr, cc = polygon(tray_pts[:, 0], tray_pts[:, 1])
-            bag_bg_img[rr, cc] = 2
-            # -----------------------------------------------------------------
-
-            # Table -----------------------------------------------------------
-            tray_base = bag_base + 7
-            table_t, table_w = 30, 150
-
-            bag_bg_img[tray_base:tray_base+table_t,
-                       img_ctr[1]-table_w:img_ctr[1]+table_w] = 1
-            # -----------------------------------------------------------------
-
-            bag_bound, bag_mask = None, None
         # ---------------------------------------------------------------------
 
-        else:
-            # load the saved bag templates ------------------------------------
-            template_npz = load(os.path.join(INC_DIR,
-                                             'bags',
-                                             'bag_%i_template.npz'%template))
-            bag_bg_img = template_npz['bag']
-            bag_bound = template_npz['bag_bound']
-            bag_mask = template_npz['bag_mask']
+        # Tray ----------------------------------------------------------------
 
-            # find the dims and extents of bag_mask for adjusting to the
-            # scanner isocenter
+        # if has_tray:
+        #
+        bag_base = img_ctr[0] + bb_h + bb_t + mm2vox(2)
+        tray_h = max(1, mm2vox(5))
 
-            nz = bag_mask.nonzero()
-            bbox = nz[0].min(), nz[0].max(), nz[1].min(), nz[1].max()
-            extents = bbox[1]-bbox[0], bbox[3]-bbox[2]+5
+        # height of the tray sides, their lateral flare and the gap
+        # between the bag and the tray sides
+        side_h, side_out, side_gap = mm2vox(120), mm2vox(70), mm2vox(20)
 
-            bb_h = max(extents)//2
-            bb_t = 10
-            img_ctr = [bbox[0]+extents[0]//2,
-                       bbox[2]+extents[1]//2,
-                       int(vol_dim[2] / 2)]
+        tray_pts = array([
+            [bag_base - side_h,   img_ctr[1] - (bb_h+side_gap) - side_out - tray_h],
+            [bag_base + tray_h,   img_ctr[1] - (bb_h+side_gap)],
+            [bag_base + tray_h,   img_ctr[1] + (bb_h+side_gap)],
+            [bag_base - side_h,   img_ctr[1] + (bb_h+side_gap) + side_out + tray_h],
+            [bag_base - side_h,   img_ctr[1] + (bb_h+side_gap) + side_out - tray_h],
+            [bag_base,            img_ctr[1] + (bb_h+side_gap)],
+            [bag_base,            img_ctr[1] - (bb_h+side_gap)],
+            [bag_base - side_h,   img_ctr[1] - (bb_h+side_gap) - side_out + tray_h]
+        ])
+        rr, cc = polygon(tray_pts[:, 0], tray_pts[:, 1], shape=img_shape)
+        bag_bg_img[rr, cc] = 2
+        # ---------------------------------------------------------------------
 
-            table_t, table_w = 30, 150
+        # Table ---------------------------------------------------------------
+        tray_base = bag_base + tray_h + mm2vox(2)
+        table_t, table_w = max(1, mm2vox(30)), mm2vox(150)
+
+        bag_bg_img[max(tray_base, 0):
+                   max(tray_base+table_t, 0),
+                   max(img_ctr[1]-table_w, 0):
+                   max(img_ctr[1]+table_w, 0)] = 1
+        # ---------------------------------------------------------------------
 
         bb_dict = self.create_sim_object([
             ('center', array(img_ctr)),
@@ -389,7 +382,7 @@ class ShapeListHandle(object):
 
         tray_dict = self.create_sim_object([
             ('center', array(img_ctr)),
-            ('dim', array([5, 2 * bb_h, vol_dim[2]])),
+            ('dim', array([tray_h, 2 * bb_h, vol_dim[2]])),
             ('rot', array([0, 0, 0]))],
             'T',
             materials[2],
@@ -408,8 +401,7 @@ class ShapeListHandle(object):
         sf_list.append(tray_dict)
         sf_list.append(table_dict)
 
-        return img_ctr, (bb_h, bb_t), sf_list, bag_bg_img, \
-               gantry_cavity, bag_bound, bag_mask
+        return img_ctr, (bb_h, bb_t), sf_list, bag_bg_img, gantry_cavity
     # -------------------------------------------------------------------------
 
     def get_table_img(self,
