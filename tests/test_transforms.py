@@ -7,9 +7,9 @@ import os
 import numpy as np
 from numpy import array
 
-from lib.bag_generator.baggage_creator_3d import Object3D
-from lib.bag_generator.shape_list_handle import ShapeListHandle
-from lib.misc.stl_loader import orient_mask_upright, discover_pool
+from debisim2.bag_generator.baggage_creator_3d import Object3D
+from debisim2.bag_generator.shape_list_handle import ShapeListHandle
+from debisim2.misc.stl_loader import orient_mask_upright, discover_pool
 
 
 # ---------------------------------------------------------------------------

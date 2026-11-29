@@ -11,7 +11,7 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2023, Robot Vision Lab"
 __date__      = "6th April, 2023"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -21,12 +21,12 @@ __status__    = "Prototype"
 
 import os
 
-from lib import (SPECTRA_DIR, CUSTOM_SHAPES_DIR, STL_BAGS_DIR,
-                 STL_FIREARMS_DIR, STL_SHARP_DIR, STL_EXPLOSIVES_DIR,
-                 STL_OTHER_THREATS_DIR, STL_FILLERS_DIR,
-                 STL_LIQUID_CONTAINERS_DIR)
-from lib.misc.stl_loader import discover_pool
-from lib.forward_model.scanner_template import ScannerTemplate,\
+from debisim2 import (SPECTRA_DIR, CUSTOM_SHAPES_DIR, STL_BAGS_DIR,
+                      STL_FIREARMS_DIR, STL_SHARP_DIR, STL_EXPLOSIVES_DIR,
+                      STL_OTHER_THREATS_DIR, STL_FILLERS_DIR,
+                      STL_LIQUID_CONTAINERS_DIR)
+from debisim2.misc.stl_loader import discover_pool
+from debisim2.forward_model.scanner_template import ScannerTemplate,\
                                                default_scanner_parallel,\
                                                create_parallel_scanner
 
@@ -72,7 +72,7 @@ scanner_mdl = create_parallel_scanner(
 #                The spectrum files are .txt files containing a N x 2
 #                array with the keV values in the first column and
 #                normalized photon distribution in the 2nd column.
-#                See /include/spectra/ for examples to create your own
+#                See debisim2/data/spectra/ for examples to create your own
 #                spectrum file.
 # dosage       - dosage count for each of the sources
 
@@ -112,7 +112,8 @@ liquid_pdf = [1/2., 1/2.]
 
 # using custom shapes other than fixed geometries
 custom_objects = [os.path.join(CUSTOM_SHAPES_DIR, s)
-                  for s in os.listdir(CUSTOM_SHAPES_DIR)]
+                  for s in os.listdir(CUSTOM_SHAPES_DIR)] \
+                 if os.path.isdir(CUSTOM_SHAPES_DIR) else []
 
 # STL object pool configuration ------------------------------------------------
 stl_pool_config = dict(

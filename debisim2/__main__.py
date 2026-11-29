@@ -1,13 +1,20 @@
 # -----------------------------------------------------------------------------
-"""run_debisim_dataset_generator.py: Run the generator for creating randomized
-                                     CT datasets using the DEBISim pipeline.
+"""debisim2: Run the generator for creating randomized CT datasets using the
+             DEBISim pipeline.
+
+Usage:
+
+    debisim2 --config=configs/config_default_parallelbeam_3d.py \\
+             --sim_dir=results/example/ --num_bags=10
+
+(or ``python -m debisim2 ...``)
 """
 
 __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2021, Robot Vision Lab"
 __date__      = "3rd February, 2021"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__   = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -18,12 +25,13 @@ import os
 import argparse
 import importlib.util as config_loader
 
-from src.debisim_dataset_generator import run_xray_dataset_generator
-from lib import CONFIG_DIR, RESULTS_DIR
+from debisim2.dataset_generator import run_xray_dataset_generator
+from debisim2 import CONFIG_DIR, RESULTS_DIR
 
 
-if __name__ == '__main__':
+def main():
     parser = argparse.ArgumentParser(
+                    prog='debisim2',
                     description='Dataset Generator for DEBISim: \n'
                                 '-----------\n'
                                 'The script generates a simulated CT dataset'
@@ -109,4 +117,8 @@ if __name__ == '__main__':
     if args.seed is not None:
         config.params['seed'] = args.seed
     run_xray_dataset_generator(**config.params)
+
+
+if __name__ == '__main__':
+    main()
 # ----------------------------------------------------------------------------

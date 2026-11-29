@@ -3,17 +3,23 @@ name: Docker Image CI
 on:
   workflow_dispatch:
     inputs:
-      CUDA_VAR:
-        description: 'Used as input for docker build to select CUDA build target and also tags final image for push to Dockerhub.'
+      cuda_version:
+        description: 'nvidia/cuda image version, passed to docker build as CUDA_VERSION; the image is tagged cuda<version>.'
         required: false
-        default: 'cuda12.6'
+        default: '12.8.1'
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      CUDA_VERSION: ${{ inputs.cuda_version }}
     steps:
     - uses: actions/checkout@v4
     - name: Build the Docker image
-      run: docker build . --file ./docker/Dockerfile --build-arg=${{ inputs.CUDA_VAR }} --tag fly0ut/debisim2p5:${{ inputs.CUDA_VAR }} --tag fly0ut/debisim2p5:latest
+      run: >
+        docker build . --file ./docker/Dockerfile
+        --build-arg "CUDA_VERSION=${CUDA_VERSION}"
+        --tag "fly0ut/debisim2p5:cuda${CUDA_VERSION}"
+        --tag fly0ut/debisim2p5:latest
     - name: Login to DockerHub
       run: docker login -u fly0ut --password-stdin <<< "$DOCKERHUB_TOKEN"
       env:

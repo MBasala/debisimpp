@@ -10,7 +10,6 @@ from numpy.linalg import eigh
 
 import os, pickle, pydicom, logging, logging.handlers
 import scipy.sparse as sp
-import scipy.misc as misc
 from concurrent.futures import ThreadPoolExecutor
 import threading
 
@@ -173,13 +172,13 @@ class Logger(object):
 # =============================================================================
 
 
-def get_logger(lname, logfile):
+def get_logger(lname, logfile=None):
     """
     ---------------------------------------------------------------------------
     Function to create a python logger for a given class.
 
     :param lname:       name for logger - printed on terminal
-    :param logfile:     log file path
+    :param logfile:     log file path; None logs to the terminal only
     :return:
     ---------------------------------------------------------------------------
     """
@@ -188,25 +187,24 @@ def get_logger(lname, logfile):
     logger = logging.getLogger(lname)
     logger.setLevel(logging.INFO)
 
-    # Create file handler with buffered writes to reduce I/O syscalls.
-    # MemoryHandler capacity is a RECORD COUNT (not bytes).
-    # 256 records ≈ 50-100KB of typical log output before flush.
-    f_handler = logging.FileHandler(logfile, mode='a')
-    buffered_f_handler = logging.handlers.MemoryHandler(
-        capacity=256,                 # flush every 256 log records
-        flushLevel=logging.WARNING,   # flush immediately on warnings/errors
-        target=f_handler,
-    )
-
-    s_handler = logging.StreamHandler(stdout)
-
     # Create formatter
     formatter = logging.Formatter(
                         '[%(asctime)s] [%(name)s] %(levelname)s: %(message)s')
-    f_handler.setFormatter(formatter)
-    s_handler.setFormatter(formatter)
 
-    logger.addHandler(buffered_f_handler)
+    if logfile is not None:
+        # Create file handler with buffered writes to reduce I/O syscalls.
+        # MemoryHandler capacity is a RECORD COUNT (not bytes).
+        # 256 records ≈ 50-100KB of typical log output before flush.
+        f_handler = logging.FileHandler(logfile, mode='a')
+        f_handler.setFormatter(formatter)
+        logger.addHandler(logging.handlers.MemoryHandler(
+            capacity=256,                 # flush every 256 log records
+            flushLevel=logging.WARNING,   # flush immediately on warnings/errors
+            target=f_handler,
+        ))
+
+    s_handler = logging.StreamHandler(stdout)
+    s_handler.setFormatter(formatter)
     logger.addHandler(s_handler)
     logger.propagate = False
 

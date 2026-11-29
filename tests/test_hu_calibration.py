@@ -9,13 +9,11 @@ import numpy as np
 import pytest
 import torch
 
-from lib.forward_model.mu_database_handler import MuDatabaseHandler
-from lib.forward_model.scanner_template import (create_parallel_scanner,
-                                                default_scanner_parallel)
-from src.debisim_pipeline import accumulate_energy_bin, signal_to_sinogram
-
-SPECTRA_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), '..', 'include', 'spectra')
+from debisim2 import SPECTRA_DIR
+from debisim2.forward_model.mu_database_handler import MuDatabaseHandler
+from debisim2.forward_model.scanner_template import (create_parallel_scanner,
+                                                     default_scanner_parallel)
+from debisim2.pipeline import accumulate_energy_bin, signal_to_sinogram
 
 
 class TestHUCalibration:

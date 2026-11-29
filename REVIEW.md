@@ -48,9 +48,9 @@ Only one path through the code base is internally consistent: the 3D parallel-be
 8. Replace tautological tests with a CPU round-trip: known phantom → sinogram → HU and Compton/PE within about 2% (`D-11`–`D-17`).
 9. Make the project installable from a clean clone and align licence statements (`D-1`–`D-4`, `D-23`–`D-26`).
 
-## Fix status (2026-11-28)
+## Fix status (2026-11-29)
 
-Steps 1–8 of the fix order are done. Line numbers in the findings below refer to commit `e3f0627` and no longer match the working tree. Findings about code deleted in step 7 are obsolete.
+Steps 1–9 of the fix order are done. Line numbers and paths in the findings below refer to commit `e3f0627` and no longer match the working tree (`lib/` and `src/` are now the `debisim2/` package, `include/` is `debisim2/data/`). Findings about code deleted in step 7 are obsolete.
 
 | Item | Status | What changed |
 |---|---|---|
@@ -82,7 +82,12 @@ Steps 1–8 of the fix order are done. Line numbers in the findings below refer 
 | `D-6`, `D-7` | Fixed | `testpaths`, `pythonpath` and the `gpu` / `slow` markers are in `pyproject.toml`; `tests/conftest.py` skips `gpu` tests when CUDA is unavailable (79 of 235). |
 | `D-8`, `D-9`, `D-15`, `D-17` | Fixed | `tests/test_calibration_accuracy.py` runs a six-material phantom through the whole pipeline in about 3 s and checks ground truth, HU, Compton, PE, Z_eff and the DICOM export against the material database. `tests/integration/test_mini_pipeline.py` checks saved sinograms and seeding. |
 | `D-11`–`D-14`, `D-16`, `D-39`–`D-43` | Fixed | Tests that never called project code, asserted on source text or simulated past bugs are deleted; the rest call the real functions with tolerances a few times the measured error. The suite went from 324 collected tests to 235. `estimate_init_val` is extracted from `CDMDecomposer.decompose_dect_sinograms` so the initial-value estimate is tested directly. |
-| Step 9 | Open | |
+| `D-24` | Fixed | One installable package `debisim2/` (hatchling): `lib.x` is `debisim2.x`, `src.debisim_pipeline` is `debisim2.pipeline`, `src.debisim_dataset_generator` is `debisim2.dataset_generator`, the material database and spectra ship as package data in `debisim2/data/`. `run_dataset_generator.py` is the `debisim2` command (`python -m debisim2`). Configs, `examples/` and `results/` are looked up next to the package in a checkout and in the working directory for an installed copy. |
+| `D-3`, `D-23` | Fixed | `uv sync` works on a copy of the tracked files alone (verified on Windows; the lock also resolves for Linux, not run there): ASTRA comes from PyPI (2.5.0), `pygpufit` from the pinned commit of the Gpufit fork, unused dependencies are removed (`pip`, `pyyaml`, `brt`, `scikit-learn`, `scipy-stubs`), `pillow` and `numpy` are declared, `pytest` is a `dev` group, `torchvision` is the `two-view` extra. |
+| `D-5`, `D-29`–`D-31`, `D-54` | Fixed | The stale Gpufit kernel copies in `deps/gpufit/` are deleted; the fork commit pinned in `pyproject.toml` is the only source. `deps/gpufit/build_gpufit.ps1` / `.sh` fetch that commit, build the library for the local GPU and install it under the name the loader opens; the CMake patch is verified. A missing library gives `gf = None` and an error naming the script; tests that need it carry the `gpufit` marker and are skipped without it. |
+| `D-4` | Fixed | Configs accept a missing `examples/custom_shapes/`; `examples/__init__.py` is gone. The scanner no longer writes `examples/scanner.log`: without a `logfile` it logs to the terminal only. |
+| `D-1`, `D-2`, `D-19`, `D-21`, `D-22`, `D-47` | Fixed, **not built** | The Dockerfile fetches Gpufit at the pinned commit instead of copying an untracked directory, installs from `pyproject.toml` + `uv.lock` with a pinned uv, and runs the `debisim2` command; `docker/pyproject.docker.toml` is deleted; the workflow passes `CUDA_VERSION` by name and tags from it; the extra image uses `--compress_dicom`; `docker/README.md` matches the files. No Docker daemon was available, so no image was built. |
+| `D-25`, `D-26`, `D-53` | Fixed | README install section rewritten around `uv sync`, the Gpufit build and the `debisim2` command. Licence is GPL-3.0 in `LICENSE`, README, `pyproject.toml`, the source headers and `LICENSES.md`, which now lists what is actually installed and bundled. |
 
 Measured by the calibration test (water, acrylic, polyethylene, nylon6, acetal, ethanol; 40 mm cylinders, 160/80 kVp, seeded noise): Compton within 0.11 %, PE within 1.1 % and Z_eff within 0.54 % of the database; water +4.0 HU at 160 kVp and +9.3 HU at 80 kVp. The other materials read 20–80 HU above their thin-sample ground-truth LAC (acrylic 127 against 93 HU at 160 kVp, 79 against 2 HU at 80 kVp): the ground truth is the unhardened detector-weighted attenuation, the image is what a water-corrected scan of a hardened beam shows.
 
@@ -100,8 +105,10 @@ Behaviour changes to be aware of:
 - Saved sinograms (`sino_c`, `sino_pe`) and `self.data*` are no longer view-reversed.
 - Bag labels are interleaved (a container and its liquid get consecutive labels) and `param_file` can be shorter than the object list.
 - Phantom `block_size`/`gap` and all bag sizes are mm; configs written for the old voxel semantics must be rescaled by their voxel size.
-- Library modules no longer re-export `np`, `os`, numpy functions or the `lib` path constants; import them from their defining modules.
-- Warnings are no longer suppressed, so library deprecations (pydicom, `scipy.misc`, `skimage.morphology.binary_erosion`) are visible.
+- Library modules no longer re-export `np`, `os`, numpy functions or the package path constants; import them from their defining modules.
+- Import paths changed with the package layout (`lib.` → `debisim2.`, `src.debisim_pipeline` → `debisim2.pipeline`, `src.debisim_dataset_generator` → `debisim2.dataset_generator`); configs written against the old paths must be updated. `python run_dataset_generator.py` is now `debisim2` or `python -m debisim2`.
+- ASTRA moved from a local 2.2.0 wheel to PyPI 2.5.0; `pygpufit` is installed without its native library, which `deps/gpufit/build_gpufit` builds.
+- Warnings are no longer suppressed, so library deprecations (pydicom, `skimage.morphology.binary_erosion`) are visible.
 - Still undefined after the import cleanup: `quick_imshow` and `plt` in `run_dataset_generator_for_two_view_scanner.py`.
 - `image_voxelizer_3d.py` still uses `np.lib.index_tricks` (rest of `C-4`); it is reachable only through `create_simulation_from_sl_file` without a ground-truth image.
 - Removed in step 7 and no longer available: cone-beam scanners, 2D slicewise bags, scatter/ring/motion artifact simulation, the ACR/Battelle phantom scripts. `README.md` no longer advertises them.
@@ -111,7 +118,7 @@ Behaviour changes to be aware of:
 - Ground-truth Z_eff values changed (exponent 3.0 → 3.25): water 7.43 → 7.47, pvc 13.91 → 14.10.
 - Reconstructed values rise with object size compared with earlier runs (FBP bias removed); sinograms of the default parallel template are twice as large (true line integrals), and its DICOM `PixelSpacing` is 1 mm instead of 0.5 mm.
 - Ground-truth Compton/PE coefficients are still the unweighted 10–160 keV fit (`A-9`); for water they are 0.164/0.0234 against 0.168/0.0221 from an ideal decomposition.
-- `include/mu/xcom/` (Fortran source, data, Linux binary) and the `xraydb` entry in `docker/pyproject.docker.toml` are no longer used by any code.
+- The NIST XCOM sources, data and Linux binary moved from `include/mu/xcom/` to `deps/xcom/`; no code uses them.
 - Densities marked `[kept]` in the builder (neoprene, salt, H2O2, RDX, TATP, steels, 30% H2O2) have no NIST/ICRU entry and keep their shipped values.
 
 ## A. Physics core

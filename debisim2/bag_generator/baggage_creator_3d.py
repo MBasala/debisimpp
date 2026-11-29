@@ -11,7 +11,7 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2023, Robot Vision Lab"
 __date__      = "6th April, 2023"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -36,11 +36,11 @@ from skimage.morphology import ball
 from skimage.measure import label
 from tabulate import tabulate
 
-from lib import EXAMPLE_DIR
-from lib.forward_model.mu_database_handler import MuDatabaseHandler
-from lib.bag_generator.shape_list_handle import ShapeListHandle
-from lib.misc.stl_loader import load_mesh_file, orient_mask_upright
-from lib.misc.util import get_logger, save_fits_data
+from debisim2 import EXAMPLE_DIR
+from debisim2.forward_model.mu_database_handler import MuDatabaseHandler
+from debisim2.bag_generator.shape_list_handle import ShapeListHandle
+from debisim2.misc.stl_loader import load_mesh_file, orient_mask_upright
+from debisim2.misc.util import get_logger, save_fits_data
 
 """
 -------------------------------------------------------------------------------
@@ -860,7 +860,7 @@ class BaggageImage3D(object):
     from baggage_creator_3d import *
     from shape_list_handle import *
     import numpy as np
-    from lib.misc.util import *
+    from debisim2.misc.util import *
 
     prior_image = np.zeros((500,500,500))
     prior_image[250+120:250+165, 250+120:250+165, 100:400] = 50

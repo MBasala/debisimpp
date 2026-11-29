@@ -1,8 +1,10 @@
 """Shared pytest configuration.
 
-Tests marked ``gpu`` need a CUDA device: ASTRA's 3D projectors and FBP,
-pygpufit and the torch code paths of the pipeline have no CPU implementation.
-They are skipped automatically when no CUDA device is available.
+Tests marked ``gpu`` need a CUDA device: ASTRA's 3D projectors and FBP and
+the torch code paths of the pipeline have no CPU implementation.  Tests
+marked ``gpufit`` also need the native Gpufit library, which is built
+separately (deps/gpufit/build_gpufit).  Both kinds are skipped automatically
+when their requirement is missing.
 """
 
 import os
@@ -10,7 +12,7 @@ import os
 import numpy as np
 import pytest
 
-SPECTRA_DIR = os.path.join(os.path.dirname(__file__), '..', 'include', 'spectra')
+from debisim2 import SPECTRA_DIR
 
 # High / low energy spectra of the dual-energy setup the tests simulate
 SPECTRUM_HIGH = os.path.join(SPECTRA_DIR, 'airport_spectrum_160kV.txt')
@@ -26,13 +28,22 @@ def _cuda_available():
     return torch.cuda.is_available() and astra.use_cuda()
 
 
+def _gpufit_available():
+    from debisim2.decomposer import cdm_decomposer
+    return cdm_decomposer.gf is not None
+
+
 def pytest_collection_modifyitems(config, items):
-    gpu_items = [item for item in items if 'gpu' in item.keywords]
-    if not gpu_items or _cuda_available():
-        return
-    skip = pytest.mark.skip(reason="requires a CUDA GPU")
-    for item in gpu_items:
-        item.add_marker(skip)
+    missing = {}
+    if not _cuda_available():
+        missing['gpu'] = "requires a CUDA GPU"
+    if not _gpufit_available():
+        missing['gpufit'] = ("requires the native Gpufit library "
+                             "(deps/gpufit/build_gpufit)")
+    for item in items:
+        for marker, reason in missing.items():
+            if marker in item.keywords:
+                item.add_marker(pytest.mark.skip(reason=reason))
 
 
 def detected_spectrum(path):
@@ -49,7 +60,7 @@ def ideal_decomposition():
     the (pe, compton) coefficients an ideal dual-energy decomposition of a
     thin sample returns: the pair that reproduces the detected attenuation
     at both tube voltages."""
-    from lib.misc.ctlib import klein_nishina, photoelectric
+    from debisim2.misc.ctlib import klein_nishina, photoelectric
 
     def decompose(attenuation):
         basis, measured = [], []

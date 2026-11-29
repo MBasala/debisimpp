@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from lib.misc.util import MonolithicArchive
+from debisim2.misc.util import MonolithicArchive
 
 
 # ---------------------------------------------------------------------------

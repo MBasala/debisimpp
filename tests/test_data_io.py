@@ -1,12 +1,12 @@
 """
-Tests for FITS and DICOM data I/O functions in lib/misc/util.py.
+Tests for FITS and DICOM data I/O functions in debisim2/misc/util.py.
 """
 
 import os
 import numpy as np
 import pytest
 
-from lib.misc.util import (
+from debisim2.misc.util import (
     save_fits_data,
     read_fits_data,
     save_fits_data_async,

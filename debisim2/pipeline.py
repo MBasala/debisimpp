@@ -10,7 +10,7 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2020, Robot Vision Lab"
 __date__      = "12th January, 2021"
 __credits__   = ["Ankit Manerikar", "Fangda Li", "Dr. Avinash Kak"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -55,15 +55,15 @@ T_INT     = torch.long        # torch index dtype (must be long for indexing)
 # Output dtype for DICOM/FITS storage — fixed by spec, not templated
 STORAGE_DTYPE = np.int16
 
-from lib import MU_DIR, SCANNER_DIR, SPECTRA_DIR, DEFAULT_SIM_DIR
-from lib.bag_generator.baggage_creator_3d import BaggageImage3D, Object3D
-from lib.bag_generator.shape_list_handle import ShapeListHandle
-from lib.forward_model.mu_database_handler import MuDatabaseHandler
-from lib.misc.ctlib import effective_atomic_number
-from lib.bag_generator.image_voxelizer_3d import ImageVoxelizer3D
-from lib.forward_model.scanner_template import ScannerTemplate
-from lib.decomposer.cdm_decomposer import CDMDecomposer
-from lib.misc.util import (save_fits_data, save_fits_data_async, flush_async_io,
+from debisim2 import MU_DIR, SPECTRA_DIR, DEFAULT_SIM_DIR
+from debisim2.bag_generator.baggage_creator_3d import BaggageImage3D, Object3D
+from debisim2.bag_generator.shape_list_handle import ShapeListHandle
+from debisim2.forward_model.mu_database_handler import MuDatabaseHandler
+from debisim2.misc.ctlib import effective_atomic_number
+from debisim2.bag_generator.image_voxelizer_3d import ImageVoxelizer3D
+from debisim2.forward_model.scanner_template import ScannerTemplate
+from debisim2.decomposer.cdm_decomposer import CDMDecomposer
+from debisim2.misc.util import (save_fits_data, save_fits_data_async, flush_async_io,
                             read_fits_data, get_logger,
                             submit_async_io, MonolithicArchive)
 
@@ -172,7 +172,7 @@ xray_source_model                       - dictionary of Xray source
                                           of spectra, 'dosage': list of dosage 
                                           counts for each spectra, 'spectrum':
                                           list of path for each spectrum file 
-                                          (For format, see ./include/spectra/),
+                                          (For format, see debisim2/data/spectra/),
                                           'kVp': list of tube voltages for 
                                           each spectrum}
 zwidth                                  - z-axis width of the image in mm.
@@ -182,7 +182,6 @@ zwidth                                  - z-axis width of the image in mm.
 
 default_file_locations = dict(
     simulation_dir=DEFAULT_SIM_DIR,
-    scanner_dir=SCANNER_DIR,
     mass_attn_dir=MU_DIR,
     spectra_dir=SPECTRA_DIR,
     image_dir='images/',
@@ -1206,7 +1205,7 @@ class DEBISimPipeline(object):
             # exp(-A_p·PE(E) - A_c·KN(E)) integrated over the spectrum
             # matches the input -ln(I/I0).  Its model is calibrated for
             # PHYSICAL line integrals (cm⁻¹·cm) — basis functions
-            # klein_nishina() and photoelectric() in lib/misc/ctlib.py are
+            # klein_nishina() and photoelectric() in debisim2/misc/ctlib.py are
             # dimensionless.
             #
             # Previously we pre-multiplied the input by decomp_scale (=10),
@@ -1305,7 +1304,7 @@ class DEBISimPipeline(object):
         bhc_correctors = []
         if getattr(self, 'apply_bhc', True):
             try:
-                from lib.forward_model.bhc import BeamHardeningCorrector
+                from debisim2.forward_model.bhc import BeamHardeningCorrector
                 for spec_path in self.xray_source_model['spectra']:
                     bhc = BeamHardeningCorrector.from_debisim(
                         self.mu, spec_path, max_kev=self.maxkV)
@@ -1543,7 +1542,7 @@ class DEBISimPipeline(object):
         Save reconstructed images as DICOM CT series and create an RT-Struct
         with threat ROI contours. Each series folder is named with its kV.
         """
-        from lib.misc.util import save_dicom_output as _save_dicom
+        from debisim2.misc.util import save_dicom_output as _save_dicom
 
         # Extract per-spectrum kV from spectra filenames or kVp field
         num_spectra = self.xray_source_model['num_spectra']

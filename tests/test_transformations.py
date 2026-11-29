@@ -18,8 +18,8 @@ voxels at index ``(n - 1) / 2``.
 import numpy as np
 import pytest
 
-from lib.forward_model.mu_database_handler import MuDatabaseHandler
-from lib.forward_model.scanner_template import create_parallel_scanner
+from debisim2.forward_model.mu_database_handler import MuDatabaseHandler
+from debisim2.forward_model.scanner_template import create_parallel_scanner
 
 
 # ===========================================================================

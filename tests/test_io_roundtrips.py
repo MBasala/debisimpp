@@ -10,10 +10,10 @@ import os
 
 import pytest
 
-from lib import SPECTRA_DIR
-from lib.forward_model.scanner_template import create_parallel_scanner
-from lib.misc.util import _get_io_pool
-from src.debisim_pipeline import DEBISimPipeline
+from debisim2 import SPECTRA_DIR
+from debisim2.forward_model.scanner_template import create_parallel_scanner
+from debisim2.misc.util import _get_io_pool
+from debisim2.pipeline import DEBISimPipeline
 
 
 class TestIOPool:

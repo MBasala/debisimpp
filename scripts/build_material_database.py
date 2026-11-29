@@ -2,9 +2,9 @@
 
 # -----------------------------------------------------------------------------
 """build_material_database.py: Rebuild the compound and target materials in
-                               include/mu/ from reference compositions.
+                               debisim2/data/mu/ from reference compositions.
 
-Mass attenuation curves are the elemental XCOM curves in include/mu/elements/
+Mass attenuation curves are the elemental XCOM curves in data/mu/elements/
 summed by weight fraction (the mixture rule). Built this way, the materials
 tabulated by NIST agree with the NIST compound tables [NIST] to better than
 0.1 % between 10 and 150 keV.
@@ -27,12 +27,7 @@ Usage (from the repository root):
 """
 # -----------------------------------------------------------------------------
 
-import os
-import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from lib.forward_model.mu_database_handler import MuDatabaseHandler
+from debisim2.forward_model.mu_database_handler import MuDatabaseHandler
 
 # name: (composition, density in g/cm^3)
 # A composition is a chemical formula, or {element: fraction by weight}.

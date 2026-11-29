@@ -1,5 +1,5 @@
 """
-Reference checks of the material database in include/mu/.
+Reference checks of the material database in debisim2/data/mu/.
 
 Reference values: NIST "X-Ray Mass Attenuation Coefficients" (Hubbell and
 Seltzer, NISTIR 5632), Table 2 (densities) and Table 4 (mu/rho).
@@ -26,7 +26,7 @@ NIST = {
 
 @pytest.fixture(scope='module')
 def mu():
-    from lib.forward_model.mu_database_handler import MuDatabaseHandler
+    from debisim2.forward_model.mu_database_handler import MuDatabaseHandler
     return MuDatabaseHandler()
 
 
@@ -96,7 +96,7 @@ class TestMaterialCreation:
         assert weights['O'] == pytest.approx(0.8881, abs=2e-4)
 
     def test_unparsable_formula_is_rejected(self):
-        from lib.forward_model.mu_database_handler import parse_formula
+        from debisim2.forward_model.mu_database_handler import parse_formula
         with pytest.raises(ValueError):
             parse_formula('Ca5(PO4)3OH')
 
@@ -108,7 +108,7 @@ class TestEffectiveAtomicNumber:
     @pytest.mark.parametrize('symbol', ['C', 'O', 'Al', 'Ca'])
     def test_elements_decompose_to_their_atomic_number(
             self, mu, ideal_decomposition, symbol):
-        from lib.misc.ctlib import effective_atomic_number
+        from debisim2.misc.ctlib import effective_atomic_number
         pe, compton = ideal_decomposition(mu.element[symbol]['mu'])
         assert effective_atomic_number(pe, compton) == pytest.approx(
             mu.element[symbol]['z'], rel=0.03)
@@ -117,7 +117,7 @@ class TestEffectiveAtomicNumber:
                                       'pyrex', 'salt'])
     def test_decomposed_zeff_matches_ground_truth(
             self, mu, ideal_decomposition, name):
-        from lib.misc.ctlib import effective_atomic_number
+        from debisim2.misc.ctlib import effective_atomic_number
         pe, compton = ideal_decomposition(mu.material(name, 'mu'))
         assert effective_atomic_number(pe, compton) == pytest.approx(
             mu.material(name, 'z'), rel=0.015)

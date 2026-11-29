@@ -1,50 +1,23 @@
-# Build artifacts
-__pycache__/
-*.pyc
-*.pyo
-*.egg-info/
-dist/
-build/
-*.egg
+# Allowlist: docker/Dockerfile only needs the paths re-included below.
+# Patterns are anchored at the context root; "**/" matches at any depth.
 
-# Virtual environments
-.venv/
-venv/
-env/
+*
 
-# IDE
-.idea/
-.vscode/
-*.swp
-*.swo
+# Project manifest, lock and the files the package build reads
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
 
-# Results and output (mount as volume instead)
-results/
-*.fits
-*.fits.gz
-*.npy
-*.npz
+# Package (including debisim2/data/) and the cwd-relative directories
+!debisim2/
+!configs/
+!tests/
+!benchmarks/
 
-# Git
-.git/
-.gitignore
-
-# Windows wheels (Linux builds from source)
-*.whl
-
-# Gpufit build artifacts (kept in builder stage only)
-deps/Gpufit_build/build/
-
-# Large test data
-examples/stl_pools/
-
-# Docker
-Dockerfile
-docker-compose.yml
-.dockerignore
-
-# Claude
-.claude/
-
-# Logs
-*.log
+# Never part of the context, whatever is re-included above
+deps/Gpufit_build/
+benchmarks/results/
+**/__pycache__
+**/*.py[co]
+**/*.log

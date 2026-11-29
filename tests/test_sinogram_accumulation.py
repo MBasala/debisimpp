@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 import torch
 
-from src.debisim_pipeline import accumulate_energy_bin, signal_to_sinogram
+from debisim2.pipeline import accumulate_energy_bin, signal_to_sinogram
 
 
 PIXEL_MM = 2.0
@@ -29,7 +29,7 @@ N_PIX = 32
 @pytest.fixture(scope="module")
 def test_scanner():
     """32x32x1 parallel-beam scanner with 2 mm pixels."""
-    from lib.forward_model.scanner_template import create_parallel_scanner
+    from debisim2.forward_model.scanner_template import create_parallel_scanner
     return create_parallel_scanner(
         gantry_diameter_mm=N_PIX * PIXEL_MM,
         pixel_size_mm=PIXEL_MM,
@@ -174,8 +174,8 @@ class TestDetectorNoiseModel:
 
     def _sinogram(self, n_photons, energy_kev, electronic_noise_std=0.0,
                   line_integral=0.0):
-        from src.debisim_pipeline import (accumulate_energy_bin,
-                                          signal_to_sinogram)
+        from debisim2.pipeline import (accumulate_energy_bin,
+                                       signal_to_sinogram)
         torch.manual_seed(0)
         signal = torch.zeros(self.N_PIX, dtype=torch.float32, device='cpu')
         line_integrals = torch.full((self.N_PIX,), line_integral,

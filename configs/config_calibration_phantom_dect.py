@@ -12,8 +12,8 @@ Scanner: default parallel-beam, dual-energy (130 kV / 95 kV)
 
 import os
 
-from lib import SPECTRA_DIR
-from lib.forward_model.scanner_template import create_parallel_scanner
+from debisim2 import SPECTRA_DIR
+from debisim2.forward_model.scanner_template import create_parallel_scanner
 
 # -----------------------------------------------------------------------------
 # Step 1: Dataset parameters

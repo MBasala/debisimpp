@@ -27,81 +27,64 @@ To know more about the mechanism behind the simulator, read our supporting resea
 
 #### Requirements
 
-- Python3  (>=3.12, <3.13)
-- CUDA Toolkit (>=v12.0)
-- For GPU Support: PyTorch , pyGpufit 
-- The ASTRA toolbox
+- Python 3.12 and [uv](https://docs.astral.sh/uv/)
+- An NVIDIA GPU with a current driver, on Windows or Linux. PyTorch and the ASTRA toolbox are installed as wheels that bring their own CUDA runtime.
+- For dual energy decomposition only: the CUDA Toolkit (12 or newer), CMake and a C++ compiler (Visual Studio 2022 on Windows) to build the Gpufit library.
 
 #### Setup and Installation
 
-##### Download
-The code package can be cloned from the git repository using:
+This repository is a fork of [avm-debatr/debisim2](https://github.com/avm-debatr/debisim2).
 
 ```bash
-git clone https://github.com/avm-debatr/debisim2.git
-```
-
-Before running the simulation scripts, the following steps must be taken for installation:
-
-##### Anaconda Environment Setup
-
-The conda environment for the code can be created using the `environment.yaml` file provided with the scripts.
-
-```bash
+git clone https://github.com/MBasala/debisimpp.git debisim2
 cd debisim2
-conda env create --name debienv --file=environment.yaml
-conda activate debienv
+uv sync
 ```
-The following packages need to be downloaded additionally as per the simulation requirements:
 
-##### ASTRA Toolbox
-
-- This toolbox is essential for the Forward Model block to work. For use with DEBISim, ASTRA (mostly written in C) needs to be installed from source with Python bindings. Check the ASTRA homepage for [Linux installation](https://www.astra-toolbox.com/docs/install.html#linux-from-source) for instructions on how to install the package in your own machine.
-- Make sure that the machine has CUDA (5.5 or higher) installed on it before installing ASTRA.
+`uv sync` creates `.venv/` with the `debisim2` package (the code in `debisim2/`, installed in editable mode) and every dependency pinned in `uv.lock`. Single energy simulations work at this point.
 
 ##### Gpufit
-PyGpufit is required to speed up the operation of the dual energy decomposition block in the simulation pipeline. This package must be installed and set up as follows:
 
-- Download the Gpufit package from GitHub:
-```bash
-git clone https://github.com/gpufit/Gpufit.git Gpufit
-```
-- Add the files `compton_pe.cuh`, `kn_pe.cuh`, `models.cuh` from `deps/gpufit/` directory in our repo to `<path to gpufit>/Gpufit/models/`  
-- Replace the file `<path to gpufit>/Gpufit/constants.cuh` with the one in `deps/gpufit/`.
-- Replace the file `<path to gpufit>/Gpufit/python/pygpufit/gpufit.py` with the one in `deps/gpufit/`.
-- Complete the Gpufit installation:
+The dual energy decomposition block fits the Compton / photoelectric line integrals on the GPU with a [fork of Gpufit](https://github.com/MBasala/Gpufit) that adds the DEBISim models. `uv sync` installs its Python wrapper, pinned to one commit in `pyproject.toml`; the CUDA library has to be compiled for the GPU of the machine:
 
 ```bash
-cd Gpufit
-mkdir build
-cd build
-cmake -DCMAKE_BUILD_TYPE=RELEASE ../
-make
+# Windows (PowerShell)
+deps\gpufit\build_gpufit.ps1
+
+# Linux
+bash deps/gpufit/build_gpufit.sh
 ```
 
-- Finish by installing the Python bindings for Gpufit:
+The script fetches the Gpufit sources at the pinned commit into `deps/Gpufit_build/`, builds them for the compute capability reported by `nvidia-smi` and copies the library into the `pygpufit` package of `.venv/`. Run it again when `uv sync` reinstalls `pygpufit`. Without the library, configs with `decomposer='cdm'` stop with an error that names this script.
+
+##### Tests
 
 ```bash
-cd pyGpufit/dist
-pip install pyGpufit-1.2.0-py2.py3-none-any.whl
+uv run pytest
 ```
+
+Tests that need a CUDA GPU are skipped on machines without one.
+
+##### Docker
+
+`docker/README.md` describes the image, which builds the Gpufit library itself.
 
 ##### Pre-saved models
 
-The pre-saved custom shapes and phantom shape lists can be downloaded from this [link](https://engineering.purdue.edu/RVL/debisim/html/attachments/github/examples.tar.gz) into the `examples/` directory.
-
-Simulation examples for different scanner configurations described in `configs/` directory can be downloaded from this [link](https://engineering.purdue.edu/RVL/debisim/html/attachments/github/results.tar.gz) into the `results/` directory.
+Custom shapes and STL object pools are optional and not part of the repository. They are read from `examples/custom_shapes/` and `examples/stl_pools/` when present. The pre-saved custom shapes and phantom shape lists of the original DEBISim can be downloaded from this [link](https://engineering.purdue.edu/RVL/debisim/html/attachments/github/examples.tar.gz) into the `examples/` directory.
 
 #### Usage
 
 ##### Baggage Simulation 
-Baggage datasets can be simulated using DEBISim by running the following command:
+Baggage datasets can be simulated using DEBISim by running the following command from the repository root:
 
 ```bash
-python run_dataset_generator.py --config=configs/config_default_parallelbeam_3d.py --sim_dir=results/example_default_parallelbeam_3d/ --num_bags=10
+uv run debisim2 --config=configs/config_default_parallelbeam_3d.py --sim_dir=results/example_default_parallelbeam_3d/ --num_bags=10
 ```
 
-The parameters for running the simulation are specifed in a configuration file `config.py` which provides the details for the scanner setup, the scanner geometry. the X-ray source and the baggage configuration. Examples of config files are provided in the `configs/` directory and can be refered to by the user to create their own configurations for baggage simulation.
+`python -m debisim2` is equivalent, and `--seed` makes a dataset reproducible. The parameters for running the simulation are specifed in a configuration file `config.py` which provides the details for the scanner setup, the scanner geometry. the X-ray source and the baggage configuration. Examples of config files are provided in the `configs/` directory and can be refered to by the user to create their own configurations for baggage simulation.
+
+Each bag is written to `<sim_dir>/simulation_NNN/` with the ground truth volumes in `ground_truth/`, the reconstructed images in `images/` (and a DICOM series with an RT-Struct in `images/dicom/` when the config sets `dicom_output=True`) and, when requested, the sinograms in `projections/`.
 
 The current version of DEBISim 2.0 does not contain the GUI support as in the original DEBISim - to access these, please contact the authors.
 
@@ -114,7 +97,7 @@ The current version of DEBISim 2.0 does not contain the GUI support as in the or
 ![](figures/sim_example_3.png)
 
 #### License
-Public Domain, Copyright © 2023, Robot Vision Lab, Purdue University.
+DEBISim2 is distributed under the GNU General Public License, version 3 (see `LICENSE`). Copyright © 2023, Robot Vision Lab, Purdue University. The licences of the third-party components are listed in `LICENSES.md`.
 
 #### Citation
 

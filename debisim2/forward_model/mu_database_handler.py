@@ -12,7 +12,7 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2023, Robot Vision Lab"
 __date__      = "6th April, 2023"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -197,9 +197,9 @@ import re
 import numpy as np
 from numpy import dtype, loadtxt
 
-from lib import MU_DIR, ROOT_DIR
-from lib.misc.util import get_logger
-from lib.misc.ctlib import calculate_pe_compton_coeffs, ZEFF_EXPONENT
+from debisim2 import MU_DIR
+from debisim2.misc.util import get_logger
+from debisim2.misc.ctlib import calculate_pe_compton_coeffs, ZEFF_EXPONENT
 
 
 def parse_formula(formula):
@@ -250,15 +250,15 @@ class MuDatabaseHandler(object):
 
     # file locations
     f_loc = {
-        'mu_dir': os.path.join(ROOT_DIR, 'include/mu/'),
-        'elements_dbase': os.path.join(ROOT_DIR,'include/mu/elements/'),
-        'compounds_dbase': os.path.join(ROOT_DIR,'include/mu/compounds/'),
-        'targets_dbase': os.path.join(ROOT_DIR, 'include/mu/targets/'),
-        'elements_density': os.path.join(ROOT_DIR,'include/mu/elements_density.txt'),
-        'compounds_density': os.path.join(ROOT_DIR,'include/mu/compounds_density.txt'),
-        'targets_density': os.path.join(ROOT_DIR,'include/mu/targets_density.txt'),
-        'compounds_zeff': os.path.join(ROOT_DIR,'include/mu/compounds_zeff.txt'),
-        'targets_zeff': os.path.join(ROOT_DIR,'include/mu/targets_zeff.txt'),
+        'mu_dir': MU_DIR,
+        'elements_dbase': os.path.join(MU_DIR, 'elements/'),
+        'compounds_dbase': os.path.join(MU_DIR, 'compounds/'),
+        'targets_dbase': os.path.join(MU_DIR, 'targets/'),
+        'elements_density': os.path.join(MU_DIR, 'elements_density.txt'),
+        'compounds_density': os.path.join(MU_DIR, 'compounds_density.txt'),
+        'targets_density': os.path.join(MU_DIR, 'targets_density.txt'),
+        'compounds_zeff': os.path.join(MU_DIR, 'compounds_zeff.txt'),
+        'targets_zeff': os.path.join(MU_DIR, 'targets_zeff.txt'),
     }
 
     # List of symbols for periodic elements

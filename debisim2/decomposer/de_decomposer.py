@@ -10,7 +10,7 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2023, Robot Vision Lab"
 __date__      = "6th April, 2023"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -63,9 +63,9 @@ from skimage import draw as dr
 from tabulate import tabulate
 import torch
 
-from lib.misc.fdlib import radon_transpose, wrapped_astra_projector
-from lib.misc.ctlib import klein_nishina, photoelectric
-from lib.misc.util  import Logger
+from debisim2.misc.fdlib import radon_transpose, wrapped_astra_projector
+from debisim2.misc.ctlib import klein_nishina, photoelectric
+from debisim2.misc.util import Logger
 
 
 class DEDecomposer(object):
@@ -175,7 +175,7 @@ class DEDecomposer(object):
     spctr_l_fname       - File name for low energy Xray spectrum
 
     (these point to .txt file that contain the energy spectral distribution given by keV range
-    and the corresponding energy spectral pdf. See /include/spectra/ for examples.)
+    and the corresponding energy spectral pdf. See debisim2/data/spectra/ for examples.)
 
     spctrm_h            - Loaded high energy spectra
     spctrm_l            - Loaded low  energy spectra
@@ -204,7 +204,7 @@ class DEDecomposer(object):
 
         (These point to .txt files representing the spectral distribution of the
         Xray sources, i.e., a 2D array of keV values and corresponding normalized
-        spectra pdf. See /include/spectra/ for examples)
+        spectra pdf. See debisim2/data/spectra/ for examples)
 
         :param photon_count_low:    photon count for the high energy source
         :param photon_count_high:   photon count for the low energy source

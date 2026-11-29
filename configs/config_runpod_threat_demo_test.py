@@ -15,7 +15,7 @@
 # Output: results/<sim_dir>/simulation_XXX/images/dicom.zip
 #
 # Usage:
-#   python run_dataset_generator.py \
+#   debisim2 \
 #       --config configs/config_runpod_threat_demo.py \
 #       --sim_dir results/threat_demo/ \
 #       --num_bags 1 \
@@ -23,11 +23,12 @@
 
 import os
 
-from lib import (SPECTRA_DIR, STL_BAGS_DIR, STL_FIREARMS_DIR, STL_SHARP_DIR,
-                 STL_EXPLOSIVES_DIR, STL_OTHER_THREATS_DIR, STL_FILLERS_DIR,
-                 STL_LIQUID_CONTAINERS_DIR)
-from lib.forward_model.scanner_template import create_parallel_scanner
-from lib.misc.stl_loader import discover_pool
+from debisim2 import (SPECTRA_DIR, STL_BAGS_DIR, STL_FIREARMS_DIR,
+                      STL_SHARP_DIR, STL_EXPLOSIVES_DIR,
+                      STL_OTHER_THREATS_DIR, STL_FILLERS_DIR,
+                      STL_LIQUID_CONTAINERS_DIR)
+from debisim2.forward_model.scanner_template import create_parallel_scanner
+from debisim2.misc.stl_loader import discover_pool
 
 # ---- Dataset ----------------------------------------------------------------
 bags_to_create = range(1, 2)

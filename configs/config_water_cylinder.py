@@ -9,8 +9,8 @@
 
 import os
 
-from lib import SPECTRA_DIR
-from lib.forward_model.scanner_template import create_parallel_scanner
+from debisim2 import SPECTRA_DIR
+from debisim2.forward_model.scanner_template import create_parallel_scanner
 
 # ---- Dataset ----------------------------------------------------------------
 bags_to_create = range(1, 2)

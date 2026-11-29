@@ -10,7 +10,7 @@ __author__      = "Fangda Li"
 __copyright__   = "Copyright (C) 2020, Robot Vision Lab"
 __date__        = "25th December, 2020"
 __credits__     = ["Ankit Manerikar", "Fangda Li", "Dr. Avinash Kak"]
-__license__     = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__     = "2.0.0"
 __maintainer__  = ["Ankit Manerikar", "Fangda Li"]
 __email__       = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -19,7 +19,7 @@ __status__      = "Prototype"
 
 
 import time, os, sys
-from lib.misc.util import Logger
+from debisim2.misc.util import Logger
 
 
 class Benchmark(object):

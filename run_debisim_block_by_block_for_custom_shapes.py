@@ -7,7 +7,7 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2021, Robot Vision Lab"
 __date__      = "3rd February, 2021"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -18,8 +18,8 @@ import argparse
 import importlib.util as config_loader
 import os
 
-from lib import CONFIG_DIR, RESULTS_DIR
-from src.debisim_pipeline import DEBISimPipeline
+from debisim2 import CONFIG_DIR, RESULTS_DIR
+from debisim2.pipeline import DEBISimPipeline
 
 
 parser = argparse.ArgumentParser(

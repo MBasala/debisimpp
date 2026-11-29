@@ -7,7 +7,7 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2021, Robot Vision Lab"
 __date__      = "12th May, 2023"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.1.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -22,10 +22,10 @@ import numpy as np
 import torch
 import torchvision.transforms as tvt
 
-from lib import CONFIG_DIR, RESULTS_DIR
-from lib.misc.benchmark import Benchmark
-from lib.misc.util import save_fits_data
-from src.debisim_pipeline import DEBISimPipeline
+from debisim2 import CONFIG_DIR, RESULTS_DIR
+from debisim2.misc.benchmark import Benchmark
+from debisim2.misc.util import save_fits_data
+from debisim2.pipeline import DEBISimPipeline
 
 img_suffixes = dict(
     cdm=['c', 'pe', 'z'],
@@ -101,7 +101,7 @@ def run_two_view_xray_dataset_generator(num_bags,
                                               keV values in the first column
                                               and normalized photon distribution
                                               in the 2nd column. See
-                                              /include/spectra/ for reference.
+                                              debisim2/data/spectra/ for reference.
                                 - 'dosage' - dosage count for each of the sources
     :param bag_creator_args:    The baggage creation arguments - this dictionary
                                 contains the input arguments to the method

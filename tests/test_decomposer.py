@@ -9,12 +9,10 @@ import os
 import numpy as np
 import pytest
 
-from lib.decomposer.cdm_decomposer import CDMDecomposer, estimate_init_val
-from lib.misc.ctlib import (effective_atomic_number, klein_nishina,
-                            photoelectric)
-
-SPECTRA_DIR = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), '..', 'include', 'spectra')
+from debisim2 import SPECTRA_DIR
+from debisim2.decomposer.cdm_decomposer import CDMDecomposer, estimate_init_val
+from debisim2.misc.ctlib import (effective_atomic_number, klein_nishina,
+                                 photoelectric)
 
 
 class TestInitValEstimate:
@@ -84,13 +82,13 @@ class TestZeffComputation:
         np.testing.assert_array_equal(z, [0.0, 0.0])
 
 
+@pytest.mark.gpu
+@pytest.mark.gpufit
 class TestEnergyIntegratingRoundTrip:
     """The decomposer must invert what the forward model measures: an
     energy-integrating detector weights every keV bin by S(E)*E."""
 
     def test_two_basis_material_is_recovered(self):
-        pytest.importorskip("pygpufit.gpufit")
-
         spec_h = os.path.join(SPECTRA_DIR, 'airport_spectrum_160kV.txt')
         spec_l = os.path.join(SPECTRA_DIR, 'airport_spectrum_80kV.txt')
 

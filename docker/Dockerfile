@@ -1,97 +1,115 @@
+# syntax=docker/dockerfile:1
 # ===========================================================================
-# DEBISim2p5 Docker Image
+# DEBISim2 Docker image (build context: repository root)
 #
-# Multi-stage build:
-#   Stage 1 (gpufit-builder): compile gpufit from source with CUDA
-#   Stage 2 (deps-builder):   install all Python deps into a venv via uv
-#   Stage 3 (runtime):        slim CUDA base image + venv + app code
+#   Stage 1 (gpufit-builder): build libGpufit.so from the Gpufit commit
+#                             pinned in pyproject.toml
+#   Stage 2 (deps-builder):   uv sync --frozen from pyproject.toml + uv.lock
+#                             into /app/.venv, then add libGpufit.so
+#   Stage 3 (runtime):        CUDA base image + venv + configs/tests/benchmarks
 #
-# Build args:
-#   CUDA_VERSION  - CUDA version tag (default: 12.8.1)
-#                   TORCH_INDEX is derived automatically from CUDA_VERSION
+# Build arg:
+#   CUDA_VERSION  - nvidia/cuda image version (default: 12.8.1). It selects
+#                   the base images and the toolkit Gpufit is compiled with.
+#                   torch and its CUDA runtime come from uv.lock regardless.
 #
 # Usage:
-#   # Default: CUDA 12.8 base (supports Ampere through Blackwell):
-#   docker compose build
+#   docker compose -f docker/docker-compose.yml build
+#   CUDA_VERSION=<x.y.z> docker compose -f docker/docker-compose.yml build
 #
-#   # Override CUDA version:
-#   docker compose build --build-arg CUDA_VERSION=12.6.3
-#
-# Requires: NVIDIA Container Toolkit (nvidia-docker2)
+# Requires: BuildKit, NVIDIA Container Toolkit at run time
 # ===========================================================================
 
 ARG CUDA_VERSION=12.8.1
 
+# ---- Stage 1: Build the native Gpufit library ----------------------------
 FROM nvidia/cuda:${CUDA_VERSION}-devel-ubuntu24.04 AS gpufit-builder
+ARG CUDA_VERSION
 
 ENV DEBIAN_FRONTEND=noninteractive
 
-RUN apt-get update -qq && apt-get install -y -qq \
-        cmake python3-dev python3-pip python3-venv \
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+        ca-certificates cmake git \
     && rm -rf /var/lib/apt/lists/*
 
-COPY deps/Gpufit_build /build/src
+# pyproject.toml is the single source of the pinned Gpufit commit
+# (the 40 hex characters after "Gpufit.git@" in the pygpufit dependency).
+COPY pyproject.toml /tmp/pyproject.toml
+
+RUN set -eu; \
+    commit="$(sed -n 's/.*Gpufit\.git@\([0-9a-f]\{40\}\).*/\1/p' /tmp/pyproject.toml)"; \
+    if [ "${#commit}" -ne 40 ]; then \
+        echo "expected exactly one 'Gpufit.git@<40 hex>' pin in pyproject.toml, got: '${commit}'" >&2; \
+        exit 1; \
+    fi; \
+    git init -q /build/src; \
+    git -C /build/src fetch -q --depth 1 https://github.com/MBasala/Gpufit.git "${commit}"; \
+    git -C /build/src checkout -q FETCH_HEAD; \
+    test "$(git -C /build/src rev-parse HEAD)" = "${commit}"
 
 WORKDIR /tmp/gpufit_build
 
 # Gpufit uses legacy FindCUDA/CUDA_SELECT_NVCC_ARCH_FLAGS which doesn't
-# know sm_100+ (Blackwell).  Replace the broken call with a direct set.
+# know sm_100+ (Blackwell).  Replace the call with a direct set and pass the
+# -gencode flags explicitly.
 # sm_120 = RTX 5090/5080 (Blackwell consumer), sm_100 = Blackwell data center
 RUN sed -i \
         's/CUDA_SELECT_NVCC_ARCH_FLAGS( code_generation_flags "${CUDA_ARCHITECTURES}" )/set( code_generation_flags "" )/' \
         /build/src/Gpufit/CMakeLists.txt && \
+    grep -q 'set( code_generation_flags "" )' /build/src/Gpufit/CMakeLists.txt && \
     cmake /build/src \
         -DCMAKE_BUILD_TYPE=Release \
         -DBUILD_TESTING=OFF \
         -DCUDA_NVCC_FLAGS="-gencode arch=compute_75,code=sm_75 -gencode arch=compute_80,code=sm_80 -gencode arch=compute_86,code=sm_86 -gencode arch=compute_89,code=sm_89 -gencode arch=compute_90,code=sm_90 -gencode arch=compute_100,code=sm_100 -gencode arch=compute_120,code=sm_120"
 
-RUN cmake --build . --target Gpufit --parallel $(nproc)
+RUN cmake --build . --target Gpufit --parallel $(nproc) && \
+    install -D -m 0644 Gpufit/libGpufit.so /out/libGpufit.so
 
-RUN cp /tmp/gpufit_build/Gpufit/libGpufit.so /build/src/Gpufit/python/pygpufit/ && \
-    cd /build/src/Gpufit/python && \
-    python3 -m pip wheel . --no-deps -w /wheels/
-
-# ---- Stage 2: Install Python deps into a venv ----------------------------
-ARG CUDA_VERSION
+# ---- Stage 2: Install the project and its locked deps into a venv --------
 FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu24.04 AS deps-builder
+ARG CUDA_VERSION
 
-ENV CUDA_VERSION=$CUDA_VERSION
 ENV DEBIAN_FRONTEND=noninteractive
 
+# git: the pygpufit dependency is a git source in uv.lock
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3.12 python3.12-venv python3-pip \
-    && rm -rf /var/lib/apt/lists/* \
-    && ln -sf /usr/bin/python3.12 /usr/bin/python3 \
-    && ln -sf /usr/bin/python3.12 /usr/bin/python
+        ca-certificates git python3.12 \
+    && rm -rf /var/lib/apt/lists/*
 
-ADD https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz /tmp/uv.tar.gz
-RUN tar -xzf /tmp/uv.tar.gz -C /usr/local/bin --strip-components=1 && \
-    rm /tmp/uv.tar.gz
+COPY --from=ghcr.io/astral-sh/uv:0.10.9 /uv /usr/local/bin/uv
 
-# Create venv
-RUN uv venv /app/.venv
-ENV VIRTUAL_ENV="/app/.venv"
-ENV PATH="/app/.venv/bin:$PATH"
+# Use the distro interpreter (same path in the runtime stage) and build the
+# environment at the path it will have at run time.
+ENV UV_PROJECT_ENVIRONMENT=/app/.venv \
+    UV_PYTHON=/usr/bin/python3.12 \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1
 
-# Copy gpufit wheel from stage 1
-COPY --from=gpufit-builder /wheels/ /tmp/wheels/
+WORKDIR /src
 
-# Copy dependency manifest
-COPY docker/pyproject.docker.toml /tmp/pyproject.toml
+# Dependencies first so source edits do not invalidate this layer
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-install-project
 
-# Install all Python dependencies from pyproject.docker.toml
-# torch is installed first with the CUDA-specific index, then the rest
-# from the manifest (torch is already satisfied so uv skips it).
-RUN export TORCH_INDEX=cu$(echo "$CUDA_VERSION" | cut -d. -f1,2 | tr -d .) && \
-    uv pip install --no-cache \
-        torch --index-url https://download.pytorch.org/whl/${TORCH_INDEX} && \
-    uv pip install --no-cache -r /tmp/pyproject.toml && \
-    uv pip install --no-cache /tmp/wheels/*.whl && \
-    rm -rf /tmp/wheels /tmp/pyproject.toml
+COPY README.md LICENSE ./
+COPY debisim2/ ./debisim2/
+RUN uv sync --frozen --no-editable
 
-# ---- Stage 3: Slim runtime image -----------------------------------------
-ARG CUDA_VERSION
+# The pygpufit install is pure Python; add the native library next to
+# gpufit.py, where it is loaded from.
+RUN --mount=type=bind,from=gpufit-builder,source=/out,target=/gpufit \
+    test -f /app/.venv/lib/python3.12/site-packages/pygpufit/gpufit.py && \
+    install -m 0644 /gpufit/libGpufit.so \
+        /app/.venv/lib/python3.12/site-packages/pygpufit/libGpufit.so
+
+# ---- Stage 3: Runtime image -----------------------------------------------
 FROM nvidia/cuda:${CUDA_VERSION}-base-ubuntu24.04
+ARG CUDA_VERSION
+
+LABEL org.opencontainers.image.source="https://github.com/MBasala/debisimpp" \
+      org.opencontainers.image.licenses="GPL-3.0-only" \
+      debisim2.cuda-version="${CUDA_VERSION}"
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -99,29 +117,23 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN useradd -m -s /bin/bash debisim
 
 # Minimal runtime dependencies (no uv, no pip, no -dev)
-# PyTorch cuxxx wheels bundle their own CUDA runtime.
+# The torch wheels bundle their own CUDA runtime.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        python3.12 python3.12-venv \
+        python3.12 \
         libgomp1 \
-    && rm -rf /var/lib/apt/lists/* \
-    && ln -sf /usr/bin/python3.12 /usr/bin/python3 \
-    && ln -sf /usr/bin/python3.12 /usr/bin/python
+    && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# Copy the fully-built venv from stage 2
+# Copy the fully-built venv (debisim2 and its data are installed in it)
 COPY --from=deps-builder --chown=debisim:debisim /app/.venv /app/.venv
 
-# Copy application code
-COPY --chown=debisim:debisim lib/ /app/lib/
-COPY --chown=debisim:debisim src/ /app/src/
+# Files looked up relative to the working directory; pyproject.toml carries
+# the pytest configuration for tests/.
+COPY --chown=debisim:debisim pyproject.toml LICENSE /app/
 COPY --chown=debisim:debisim configs/ /app/configs/
-COPY --chown=debisim:debisim include/ /app/include/
-COPY --chown=debisim:debisim deps/gpufit/ /app/deps/gpufit/
-COPY --chown=debisim:debisim examples/ /app/examples/
-COPY --chown=debisim:debisim benchmarks/ /app/benchmarks/
 COPY --chown=debisim:debisim tests/ /app/tests/
-COPY --chown=debisim:debisim run_dataset_generator.py /app/
+COPY --chown=debisim:debisim benchmarks/ /app/benchmarks/
 
 # Results directory
 RUN mkdir -p /app/results && chown debisim:debisim /app/results
@@ -129,13 +141,9 @@ RUN mkdir -p /app/results && chown debisim:debisim /app/results
 USER debisim
 
 ENV PATH="/app/.venv/bin:$PATH"
-ENV PYTHONPATH="/app"
 ENV PYTHONUNBUFFERED=1
 
-HEALTHCHECK --interval=60s --timeout=10s --retries=3 \
-    CMD python -c "from src.debisim_pipeline import DEBISimPipeline; print('OK')"
-
-ENTRYPOINT ["python", "run_dataset_generator.py"]
+ENTRYPOINT ["debisim2"]
 CMD ["--config", "configs/config_calibration_phantom_dect.py", \
      "--sim_dir", "results/calibration_phantom/", \
      "--num_bags", "1"]

@@ -8,7 +8,7 @@ for the DEBISim2 baggage simulation pipeline.
 import os
 import numpy as np
 import trimesh
-from lib.misc.util import read_fits_data
+from debisim2.misc.util import read_fits_data
 
 
 # Conversion factors from declared mesh units to millimetres

@@ -16,17 +16,14 @@ Output:
 """
 
 import os
-import sys
 import json
 import time
 import argparse
 import importlib.util as config_loader
 from datetime import datetime
 
-# Ensure project root is on path and is the working directory
+# Relative --config / --sim_dir paths are resolved from the project root
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
 os.chdir(PROJECT_ROOT)
 
 
@@ -77,7 +74,7 @@ def run_benchmark(config_path, sim_dir):
     """Run the full pipeline once, timing each stage."""
 
     # ------------------------------------------------------------------
-    # Load config (same pattern as run_dataset_generator.py)
+    # Load config (same pattern as debisim2/__main__.py)
     # ------------------------------------------------------------------
     spec = config_loader.spec_from_file_location("config.params", config_path)
     config = config_loader.module_from_spec(spec)
@@ -90,7 +87,7 @@ def run_benchmark(config_path, sim_dir):
 
     import torch
 
-    from src.debisim_pipeline import DEBISimPipeline
+    from debisim2.pipeline import DEBISimPipeline
 
     scanner = params['scanner']
     xray_src_mdl = params['xray_src_mdl']

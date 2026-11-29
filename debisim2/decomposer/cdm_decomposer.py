@@ -11,7 +11,7 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2023, Robot Vision Lab"
 __date__      = "6th April, 2023"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -53,12 +53,14 @@ from numpy import (arange, array, ascontiguousarray, concatenate, float32, inf,
                    ones, stack, vstack, zeros)
 import scipy.optimize as op
 
-from lib.decomposer.de_decomposer import DEDecomposer
-from lib.misc.multi_processor import MultiProcessor, worker
+from debisim2.decomposer.de_decomposer import DEDecomposer
+from debisim2.misc.multi_processor import MultiProcessor, worker
 
+# The wrapper loads the native Gpufit library on import; OSError means that
+# library has not been built for this machine (deps/gpufit/build_gpufit).
 try:
     import pygpufit.gpufit as gf
-except ImportError:
+except (ImportError, OSError):
     gf = None
 
 
@@ -103,8 +105,8 @@ class CDMDecomposer(DEDecomposer):
     > import cdm_ecomposer as cdm                                           >
     >                                                                       >
     > cdm_decomposer = cdm.CDMDecomposer(                                   >
-    >       spctr_l_fname='/include/spectra/example_spectrum_95kV.txt',     >
-    >       spctr_h_fname='/include/spectra/example_spectrum_130kV.txt',    >
+    >       spctr_l_fname='debisim2/data/spectra/example_spectrum_95kV.txt',  >
+    >       spctr_h_fname='debisim2/data/spectra/example_spectrum_130kV.txt', >
     >       photon_count_low=1.7e5,                                         >
     >       photon_count_high=1.8e5,                                        >
     >       nangs=360,                                                      >
@@ -168,9 +170,10 @@ class CDMDecomposer(DEDecomposer):
 
         if gf is None:
             raise ImportError(
-                "CDMDecomposer requires pygpufit (custom build with "
-                "COMPTON_PE model). Install the wheel from deps/gpufit/ "
-                "or set decomposer='none' in your config.")
+                "CDMDecomposer requires pygpufit with its native Gpufit "
+                "library (COMPTON_PE model). Build the library with "
+                "deps/gpufit/build_gpufit.ps1 (Windows) or build_gpufit.sh "
+                "(Linux), or set decomposer='none' in your config.")
 
         DEDecomposer.__init__(self, spctr_h_fname, spctr_l_fname,
                               photon_count_low, photon_count_high,
@@ -403,11 +406,11 @@ class CDMDecomposer(DEDecomposer):
             except RuntimeError as exc:
                 if 'no kernel image' in str(exc):
                     raise RuntimeError(
-                        "pygpufit cannot run on this GPU: the installed "
-                        "wheel was built for a different CUDA compute "
-                        "capability.  Rebuild pygpufit from deps/gpufit/ "
-                        "for your GPU's arch (check `nvidia-smi --query-gpu="
-                        "compute_cap`) and reinstall, or set "
+                        "pygpufit cannot run on this GPU: the Gpufit library "
+                        "was built for a different CUDA compute capability.  "
+                        "Rebuild it with deps/gpufit/build_gpufit for your "
+                        "GPU's arch (check `nvidia-smi --query-gpu="
+                        "compute_cap`), or set "
                         "decomposer='none' in your config to skip DECT "
                         "decomposition.  Original error: " + str(exc)
                     ) from exc

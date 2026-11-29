@@ -47,7 +47,7 @@ class TestMultiScaleFBP:
                              [(0.5, 1.0), (1.0, 4.0), (2.0, 20.0)])
     def test_water_is_0_hu_at_all_pixel_sizes(self, pixel_size_mm, tol_hu):
         """A 20 mm water cylinder in a 64 mm field of view."""
-        from lib.forward_model.scanner_template import create_parallel_scanner
+        from debisim2.forward_model.scanner_template import create_parallel_scanner
         scanner = create_parallel_scanner(
             gantry_diameter_mm=64, pixel_size_mm=pixel_size_mm,
             n_slices=1, n_views=180)
@@ -68,8 +68,8 @@ class TestDefaultTemplateScanner:
     def test_line_integrals_in_mm_and_water_at_0_hu(self):
         """The template geometry (1 mm voxels, 0.5 mm detector pitch), cut
         down to two detector rows."""
-        from lib.forward_model.scanner_template import ScannerTemplate
-        from lib.forward_model.template_default_parallelbeam_scanner import (
+        from debisim2.forward_model.scanner_template import ScannerTemplate
+        from debisim2.forward_model.template_default_parallelbeam_scanner import (
             machine_geometry, recon_params)
 
         n_pix = recon_params['image_dims'][0]
@@ -122,7 +122,7 @@ class TestReconOrientation:
         """An off-center bright dot in the phantom must reconstruct to
         the SAME in-plane quadrant — never to its mirror.
         """
-        from lib.forward_model.scanner_template import create_parallel_scanner
+        from debisim2.forward_model.scanner_template import create_parallel_scanner
 
         n_slices = 4
         im_x = im_y = 64
@@ -150,7 +150,7 @@ class TestReconOrientation:
     def test_recon_is_not_rotated_against_phantom(self):
         """Off-centre asymmetric objects must overlap the phantom; a
         rotation by a single view step already breaks this."""
-        from lib.forward_model.scanner_template import create_parallel_scanner
+        from debisim2.forward_model.scanner_template import create_parallel_scanner
 
         n = 128
         scanner = create_parallel_scanner(

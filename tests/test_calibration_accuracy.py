@@ -25,7 +25,7 @@ from scipy.ndimage import binary_dilation, binary_erosion
 
 from tests.conftest import SPECTRUM_HIGH, SPECTRUM_LOW, detected_spectrum
 
-pytestmark = pytest.mark.gpu
+pytestmark = [pytest.mark.gpu, pytest.mark.gpufit]
 
 # Row-major on a 2 x 3 grid of 40 mm cylinders, 30 mm apart.  The grid has to
 # fit the bag working volume (half the field of view), otherwise the phantom
@@ -46,9 +46,9 @@ GAP_MM = 30
 @pytest.fixture(scope='module')
 def sim_dir(tmp_path_factory):
     """Run the calibration phantom once; returns the simulation directory."""
-    from lib.forward_model.scanner_template import create_parallel_scanner
-    from lib.misc.util import flush_async_io
-    from src.debisim_dataset_generator import run_xray_dataset_generator
+    from debisim2.forward_model.scanner_template import create_parallel_scanner
+    from debisim2.misc.util import flush_async_io
+    from debisim2.dataset_generator import run_xray_dataset_generator
 
     out_dir = str(tmp_path_factory.mktemp('calibration_phantom'))
 
@@ -126,7 +126,7 @@ def interiors(ground_truth, labels):
 
 @pytest.fixture(scope='module')
 def mu():
-    from lib.forward_model.mu_database_handler import MuDatabaseHandler
+    from debisim2.forward_model.mu_database_handler import MuDatabaseHandler
     return MuDatabaseHandler()
 
 

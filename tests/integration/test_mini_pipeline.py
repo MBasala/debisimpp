@@ -12,10 +12,10 @@ import os
 import numpy as np
 import pytest
 
-from lib.misc.util import flush_async_io, read_fits_data
+from debisim2.misc.util import flush_async_io, read_fits_data
 from tests.conftest import SPECTRUM_HIGH, SPECTRUM_LOW
 
-pytestmark = pytest.mark.gpu
+pytestmark = [pytest.mark.gpu, pytest.mark.gpufit]
 
 VOXEL_MM = 2.0
 CYLINDER_MM = 20
@@ -23,8 +23,8 @@ CYLINDER_MM = 20
 
 def _run_mini_pipeline(out_dir, seed=None):
     """Run a minimal single-bag pipeline; returns the simulation directory."""
-    from lib.forward_model.scanner_template import create_parallel_scanner
-    from src.debisim_dataset_generator import run_xray_dataset_generator
+    from debisim2.forward_model.scanner_template import create_parallel_scanner
+    from debisim2.dataset_generator import run_xray_dataset_generator
 
     run_xray_dataset_generator(
         num_bags=range(1, 2),

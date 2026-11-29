@@ -11,8 +11,8 @@ import numpy as np
 import pytest
 from unittest import mock
 
-from lib.bag_generator.shape_list_handle import ShapeListHandle
-from src.debisim_pipeline import DEBISimPipeline
+from debisim2.bag_generator.shape_list_handle import ShapeListHandle
+from debisim2.pipeline import DEBISimPipeline
 
 
 # ---------------------------------------------------------------------------
@@ -107,7 +107,7 @@ def make_pipeline(tmp_path, mock_scanner, mock_xray_source, mock_mu_handler):
 def test_dataset_generator_module_imports():
     """Fails with ImportError when the multi-bag driver references a missing
     module or symbol; nothing else in the CPU suite imports it."""
-    import src.debisim_dataset_generator  # noqa: F401
+    import debisim2.dataset_generator  # noqa: F401
 
 
 # ---------------------------------------------------------------------------

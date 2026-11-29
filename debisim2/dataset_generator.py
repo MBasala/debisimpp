@@ -10,7 +10,7 @@ __copyright__ = "Copyright (C) 2018, DEBATR Project"
 __date__      = "5th January, 2020"
 __credits__   = ["Ankit Manerikar", "Fangda Li", "Dr. Tanmay Prakash",
                  "Dr. Avinash Kak"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "1.2.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -24,10 +24,10 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import numpy as np
 import torch
-from src.debisim_pipeline import DEBISimPipeline
-from lib.forward_model.scanner_template import ScannerTemplate
-from lib.misc.benchmark import Benchmark
-from lib.misc.util import flush_async_io
+from debisim2.pipeline import DEBISimPipeline
+from debisim2.forward_model.scanner_template import ScannerTemplate
+from debisim2.misc.benchmark import Benchmark
+from debisim2.misc.util import flush_async_io
 
 img_suffixes = dict(
     cdm=['c', 'pe', 'z'],
@@ -168,7 +168,7 @@ def _process_single_bag(args_tuple):
 
         # Flush any pending async FITS writes (non-monolithic path) before
         # the worker exits, so writes complete while the process is alive.
-        from lib.misc.util import flush_async_io
+        from debisim2.misc.util import flush_async_io
         flush_async_io()
 
         # Finalize a monolithic archive (flush + close writer thread)
@@ -268,7 +268,7 @@ def run_xray_dataset_generator(num_bags,
                                               keV values in the first column
                                               and normalized photon distribution
                                               in the 2nd column. See
-                                              /include/spectra/ for reference.
+                                              debisim2/data/spectra/ for reference.
                                 - 'dosage' - dosage count for each of the sources
     :param bag_creator_args:    The baggage creation arguments - this dictionary
                                 contains the input arguments to the method
@@ -461,7 +461,7 @@ def run_xray_dataset_generator(num_bags,
                                     simulator.logger)
 
         # Flush any pending async FITS writes before cleanup
-        from lib.misc.util import flush_async_io
+        from debisim2.misc.util import flush_async_io
         flush_async_io()
 
         # Finalize monolithic archive (flush + close writer thread)

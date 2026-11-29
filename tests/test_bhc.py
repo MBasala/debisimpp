@@ -10,13 +10,12 @@ import numpy as np
 import pytest
 import torch
 
-from lib.forward_model.bhc import BeamHardeningCorrector
-from lib.forward_model.mu_database_handler import MuDatabaseHandler
-from src.debisim_pipeline import accumulate_energy_bin, signal_to_sinogram
+from debisim2 import SPECTRA_DIR
+from debisim2.forward_model.bhc import BeamHardeningCorrector
+from debisim2.forward_model.mu_database_handler import MuDatabaseHandler
+from debisim2.pipeline import accumulate_energy_bin, signal_to_sinogram
 
-SPECTRUM_160KV = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), '..', 'include', 'spectra',
-    'airport_spectrum_160kV.txt')
+SPECTRUM_160KV = os.path.join(SPECTRA_DIR, 'airport_spectrum_160kV.txt')
 
 
 class TestBHCLut:

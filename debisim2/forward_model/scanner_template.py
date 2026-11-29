@@ -14,7 +14,7 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2023, Robot Vision Lab"
 __date__      = "6th April, 2023"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -47,7 +47,7 @@ Usage:
 
 > ---------------------------------------------------------------------------->
 import numpy as np
-from lib.forward_model.scanner_template import create_parallel_scanner
+from debisim2.forward_model.scanner_template import create_parallel_scanner
 
 scanner = create_parallel_scanner(gantry_diameter_mm=512, pixel_size_mm=1.0,
                                   n_slices=350, n_views=720)
@@ -67,19 +67,17 @@ initializing the scanner.
 --------------------------------------------------------------------------------
 """
 
-import os
 import time
 
-from lib import EXAMPLE_DIR
-from lib.misc.util import get_logger
+from debisim2.misc.util import get_logger
 import astra
 import astra.experimental  # noqa: F401 — needed for direct_FP3D GPU path
 import torch
 import numpy as np
 from numpy import linspace, transpose, deg2rad, mod
 
-import lib.forward_model.template_default_parallelbeam_scanner as default_scanner_parallel
-import lib.forward_model.template_default_two_view_parallelbeam as default_two_view_parallel
+import debisim2.forward_model.template_default_parallelbeam_scanner as default_scanner_parallel
+import debisim2.forward_model.template_default_two_view_parallelbeam as default_two_view_parallel
 
 # =============================================================================
 # Default machine geometry and reconstruction parameters
@@ -150,9 +148,6 @@ class ScannerTemplate(object):
         if recon != 'fbp':
             raise ValueError(f"Unsupported reconstruction '{recon}': "
                              f"only 'fbp' is implemented")
-
-        logfile = os.path.join(EXAMPLE_DIR, 'scanner.log') if logfile is None \
-                  else logfile
 
         self.logger = get_logger('SCANNER', logfile)
 

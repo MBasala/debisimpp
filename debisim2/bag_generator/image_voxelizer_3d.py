@@ -11,7 +11,7 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2023, Robot Vision Lab"
 __date__      = "6th April, 2023"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
@@ -103,7 +103,7 @@ from numpy import (arccos, arcsin, array, asarray, deg2rad, floor, isnan,
 from skimage.draw import disk
 import scipy.ndimage as sptx
 from typing import Optional
-from lib.forward_model.mu_database_handler import MuDatabaseHandler
+from debisim2.forward_model.mu_database_handler import MuDatabaseHandler
 import torch
 
 
