@@ -1,120 +1,120 @@
-"""Tests for beam hardening correction.
+"""Tests for the water beam hardening correction (BHC).
 
-Validates that the BHC LUT correctly linearizes polychromatic sinograms
-to their monochromatic equivalents.
+The BHC lookup table must map what the energy-integrating detector measures
+behind a water path to the linear (thin-sample) line integral.
 """
+
+import os
 
 import numpy as np
 import pytest
-import os
-import sys
+import torch
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+from debisim2 import SPECTRA_DIR
+from debisim2.forward_model.bhc import BeamHardeningCorrector
+from debisim2.forward_model.mu_database_handler import MuDatabaseHandler
+from debisim2.pipeline import accumulate_energy_bin, signal_to_sinogram
+
+SPECTRUM_160KV = os.path.join(SPECTRA_DIR, 'airport_spectrum_160kV.txt')
 
 
 class TestBHCLut:
-    """Verify BHC LUT construction and correction."""
+    """BHC built from the shipped 160 kV spectrum and the water curve of the
+    material database."""
 
-    @pytest.fixture
-    def bhc(self):
-        """Build a BHC from airport spectrum."""
-        from lib.forward_model.bhc import BeamHardeningCorrector
-        spec_path = os.path.join(
-            os.path.dirname(__file__), '..', 'include', 'spectra',
-            'airport_spectrum_160kV.txt')
-        if not os.path.exists(spec_path):
-            pytest.skip("Spectrum file not found")
+    @pytest.fixture(scope='class')
+    def mu_handler(self):
+        return MuDatabaseHandler()
 
-        from lib.forward_model.mu_database_handler import MuDatabaseHandler
-        mu = MuDatabaseHandler()
-        return BeamHardeningCorrector.from_debisim(mu, spec_path)
+    @pytest.fixture(scope='class')
+    def bhc(self, mu_handler):
+        return BeamHardeningCorrector.from_debisim(mu_handler, SPECTRUM_160KV)
 
-    def test_lut_monotonic(self, bhc):
-        """BHC LUT should be monotonically increasing."""
-        diffs = np.diff(bhc.lut)
-        assert np.all(diffs >= -1e-10), \
-            f"LUT not monotonic: min diff = {diffs.min()}"
+    def test_lut_strictly_increasing(self, bhc):
+        assert np.all(np.diff(bhc.lut) > 0)
 
     def test_zero_maps_to_zero(self, bhc):
-        """Zero sinogram value should map to zero."""
-        result = bhc.correct(np.array([0.0]))
-        assert abs(result[0]) < 1e-10
+        assert bhc.correct(np.array([0.0]))[0] == pytest.approx(0.0, abs=1e-10)
 
-    def test_identity_at_small_values(self, bhc):
-        """For thin objects (small sinogram values), BHC should be
-        nearly identity — beam hardening is negligible."""
+    def test_near_identity_at_small_values(self, bhc):
+        """Beam hardening is negligible for thin objects: the correction is
+        a small increase."""
         small = np.array([0.01, 0.05, 0.1])
-        corrected = bhc.correct(small)
-        rel_diff = np.abs(corrected - small) / small
-        # Less than 5% correction at small path lengths
-        assert np.all(rel_diff < 0.05), \
-            f"BHC changes small values too much: {rel_diff}"
+        rel_increase = bhc.correct(small) / small - 1.0
+        assert np.all(rel_increase >= 0)
+        assert np.all(rel_increase < 0.03)
 
     def test_correction_increases_large_values(self, bhc):
-        """For thick objects, polychromatic sinogram underestimates
-        attenuation (cupping). BHC should increase the value."""
+        """A thick water path is under-estimated by the polychromatic
+        measurement, the more so the thicker it is; BHC must raise it."""
         large = np.array([3.0, 5.0, 8.0])
-        corrected = bhc.correct(large)
-        # Corrected should be >= original (undoing cupping)
-        assert np.all(corrected >= large * 0.99), \
-            f"BHC should increase large values: orig={large}, corr={corrected}"
+        gain = bhc.correct(large) / large
+        assert np.all(gain > 1.05)
+        assert np.all(np.diff(gain) > 0)
 
-    def test_e_eff_in_expected_range(self, bhc):
-        """Effective energy should be in the diagnostic range."""
-        assert 40 < bhc.e_eff < 120, \
-            f"E_eff={bhc.e_eff:.1f} keV outside expected range"
+    def test_e_eff_is_mean_detected_energy(self, bhc):
+        kev, photons = np.loadtxt(SPECTRUM_160KV).T
+        expected = np.sum(photons * kev * kev) / np.sum(photons * kev)
+        assert bhc.e_eff == pytest.approx(expected, rel=1e-9)
 
-    def test_mu_mono_positive(self, bhc):
-        """Monochromatic water LAC should be positive."""
-        assert bhc.mu_mono > 0.1, \
-            f"mu_mono={bhc.mu_mono:.4f}, expected > 0.1"
+    def test_mu_mono_matches_hu_reference_water_lac(self, bhc, mu_handler):
+        """The linearisation target is the same water LAC the HU conversion
+        uses for this spectrum."""
+        photons = np.loadtxt(SPECTRUM_160KV)[:, 1]
+        mu_handler.calculate_lac_hu_values('water', [photons])
+        assert bhc.mu_mono == pytest.approx(
+            mu_handler.material('water')['lac_1'], rel=1e-9)
 
-    def test_correction_on_sinogram_shaped_input(self, bhc):
-        """Should work on multi-dimensional sinogram arrays."""
+    def test_correction_is_elementwise_on_sinogram_shaped_input(self, bhc):
         sino = np.random.RandomState(42).rand(10, 20, 30) * 5.0
         corrected = bhc.correct(sino)
         assert corrected.shape == sino.shape
-        assert not np.any(np.isnan(corrected))
-        assert not np.any(np.isinf(corrected))
+        np.testing.assert_array_equal(
+            corrected.ravel(), bhc.correct(sino.ravel()))
 
-    def test_water_cylinder_cupping_reduced(self, bhc):
-        """Simulate a water cylinder sinogram and verify BHC reduces
-        the cupping artifact (center vs edge difference)."""
-        # Simulate polychromatic sinogram for water cylinder
-        # At center: long path → more hardening → sinogram underestimated
-        # At edge: short path → less hardening → sinogram closer to correct
-        n_det = 128
-        radius = 5.0  # cm
-        mu_poly_center = 2.5  # thick water path (polychromatic)
-        mu_poly_edge = 0.5    # thin water path
+    def test_water_cylinder_cupping_removed(self, bhc, mu_handler):
+        """Sinogram of a 20 cm water cylinder from the pipeline's detector
+        model: cupped before the correction, linear in path length after."""
+        kev, photons = np.loadtxt(SPECTRUM_160KV).T
+        water = mu_handler.material('water')
+        lac_water = water['mu'][:kev.size] * water['density']
 
-        sino = np.zeros(n_det)
-        for d in range(n_det):
-            t = (d - n_det / 2.0 + 0.5) * 0.125  # 0.125 cm spacing
-            if abs(t) < radius:
-                path = 2.0 * np.sqrt(radius**2 - t**2)
-                # Approximate polychromatic: underestimate proportional to path
-                sino[d] = path * 0.18  # effective mu at polyenergetic
+        radius_cm = 10.0
+        t = (np.arange(128) - 63.5) * 0.2
+        path_cm = 2.0 * np.sqrt(np.clip(radius_cm ** 2 - t ** 2, 0.0, None))
 
-        corrected = bhc.correct(sino)
+        signal = torch.zeros(path_cm.size, dtype=torch.float64)
+        for energy, n_photons, lac in zip(kev, photons * 1e6, lac_water):
+            accumulate_energy_bin(signal, torch.from_numpy(lac * path_cm),
+                                  n_photons, float(energy), False)
+        flat_field = float(np.sum(photons * 1e6 * kev))
+        mean_energy = flat_field / float(np.sum(photons * 1e6))
+        sino = signal_to_sinogram(signal, flat_field, mean_energy, 0.0).numpy()
 
-        # After BHC, the ratio center/edge should be closer to
-        # the true path length ratio
-        center = corrected[n_det // 2]
-        edge = corrected[n_det // 4]
-        center_orig = sino[n_det // 2]
-        edge_orig = sino[n_det // 4]
+        linear = bhc.mu_mono * path_cm
+        centre = path_cm.argmax()
+        assert sino[centre] < 0.95 * linear[centre]
+        np.testing.assert_allclose(
+            bhc.correct(sino), linear, rtol=1e-6, atol=1e-9)
 
-        if edge > 0.01 and edge_orig > 0.01:
-            ratio_orig = center_orig / edge_orig
-            ratio_corr = center / edge
-            # True ratio is just path_center / path_edge
-            path_center = 2.0 * radius
-            path_edge = 2.0 * np.sqrt(radius**2 - (n_det//4 - n_det/2 + 0.5)**2 * 0.125**2)
-            ratio_true = path_center / path_edge
 
-            # Corrected ratio should be closer to true than original
-            err_orig = abs(ratio_orig - ratio_true)
-            err_corr = abs(ratio_corr - ratio_true)
-            assert err_corr <= err_orig + 0.1, \
-                f"BHC didn't improve cupping: err_orig={err_orig:.3f}, err_corr={err_corr:.3f}"
+class TestBHCDetectorModel:
+    """The LUT must linearise what the energy-integrating detector measures
+    (keV bins weighted by S(E)*E, as in the forward model)."""
+
+    def test_linearises_energy_integrated_water_signal(self):
+        kev = np.arange(20.0, 121.0)
+        spectrum = np.exp(-0.5 * ((kev - 60.0) / 20.0) ** 2)
+        mu_water = 0.15 + 0.05 * (60.0 / kev) ** 3
+        bhc = BeamHardeningCorrector(spectrum, mu_water, kev)
+
+        weights = spectrum * kev
+        paths = np.linspace(0.5, 40.0, 80)
+        measured = np.array([
+            -np.log(np.sum(weights * np.exp(-mu_water * L)) / np.sum(weights))
+            for L in paths])
+
+        np.testing.assert_allclose(
+            bhc.mu_mono, np.sum(weights * mu_water) / np.sum(weights))
+        np.testing.assert_allclose(
+            bhc.correct(measured), bhc.mu_mono * paths, rtol=2e-3)

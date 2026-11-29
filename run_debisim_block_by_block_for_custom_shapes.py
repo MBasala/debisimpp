@@ -7,19 +7,19 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2021, Robot Vision Lab"
 __date__      = "3rd February, 2021"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.0.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
 __status__    = "Prototype"
 # -----------------------------------------------------------------------------
 
-import warnings
-warnings.filterwarnings('ignore')
 import argparse
 import importlib.util as config_loader
+import os
 
-from src.debisim_dataset_generator import *
+from debisim2 import CONFIG_DIR, RESULTS_DIR
+from debisim2.pipeline import DEBISimPipeline
 
 
 parser = argparse.ArgumentParser(
@@ -73,8 +73,7 @@ simulator = DEBISimPipeline(sim_path=config.params['sim_dir'],
 mu = simulator.mu.material('water')
 
 simulator.create_random_simulation_instance(config.params['bag_creator_args'],
-                                            save_images=config.params['images_to_save'],
-                                            slicewise=config.params['slicewise'])
+                                            save_images=config.params['images_to_save'])
 
 # =============================================================================
 # Assign Specific Material to Custom Shapes

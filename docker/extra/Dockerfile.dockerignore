@@ -1,11 +1,11 @@
-# STL pooling image needs examples/stl_pools — don't exclude them
-# This file overrides the root .dockerignore for this Dockerfile only
-# (requires Docker BuildKit / buildx)
+# Replaces the root .dockerignore for docker/extra/Dockerfile (BuildKit).
+# That image only adds examples/ (custom shapes, STL pools) to the main image.
+# Patterns are anchored at the context root; "**/" matches at any depth.
 
-results/
-deps/Gpufit_build/build/
-*.whl
-__pycache__/
-.git/
-.claude/
-benchmarks/results/
+*
+!examples/
+
+deps/Gpufit_build/
+**/__pycache__
+**/*.py[co]
+**/*.log

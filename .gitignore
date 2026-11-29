@@ -199,3 +199,5 @@ cython_debug/
 #Program generated files
 /benchmarks/results/*
 /results/*
+#Gpufit sources fetched and built by deps/gpufit/build_gpufit
+/deps/Gpufit_build/

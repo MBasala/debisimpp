@@ -1,28 +1,56 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "debisim2"
 version = "0.1.0"
-description = "Add your description here"
+description = "Simulation pipeline for single and dual energy CT baggage inspection scans"
+readme = "README.md"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
 requires-python = ">=3.12, <3.13"
 dependencies = [
-    "pip==26.0.1",
-    "pyyaml==6.0.3",
-    "torch",
-    "torchvision",
-    "tabulate",
-    "scikit-image",
-    "scikit-learn",
-    "brt",
-    "scipy",
-    "astra-toolbox",
-    "pygpufit",
-    "trimesh",
-    "scipy-stubs~=1.17.1",
-    "tqdm",
-    "pydicom",
+    "astra-toolbox>=2.5",
     "astropy",
+    "numpy>=2",
+    "pillow",
     "psutil",
-    "zstandard"
+    "pydicom>=3,<4",
+    # Python wrapper of the Gpufit fork with the Compton/PE models. The native
+    # CUDA library is built from the same commit by deps/gpufit/build_gpufit.
+    "pygpufit @ git+https://github.com/MBasala/Gpufit.git@11d22ac66f656a4643bc5ab0e84c96c62c24de70#subdirectory=Gpufit/python",
+    "scikit-image",
+    "scipy",
+    "tabulate",
+    "torch",
+    "tqdm",
+    "trimesh",
+    "zstandard",
 ]
+
+[project.optional-dependencies]
+# run_dataset_generator_for_two_view_scanner.py
+two-view = ["torchvision"]
+
+[project.scripts]
+debisim2 = "debisim2.__main__:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.build.targets.wheel]
+packages = ["debisim2"]
+
+[tool.hatch.build.targets.sdist]
+include = ["debisim2", "configs", "tests", "README.md", "LICENSE", "LICENSES.md"]
+
+[tool.uv]
+# ASTRA and the CUDA builds of torch exist for these platforms only
+environments = ["sys_platform == 'win32'", "sys_platform == 'linux'"]
 
 [tool.uv.sources]
 torch = [
@@ -31,8 +59,6 @@ torch = [
 torchvision = [
     { index = "pytorch-cu130", marker = "sys_platform == 'win32'" }
 ]
-astra-toolbox = { path = "astra_toolbox-2.2.0-cp312-cp312-win_amd64.whl" }
-pygpufit = { path = "pygpufit-1.2.0-py2.py3-none-any.whl" }
 
 [[tool.uv.index]]
 name = "pytorch-cu130"
@@ -40,6 +66,10 @@ url = "https://download.pytorch.org/whl/cu130"
 explicit = true
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
 markers = [
-    "slow: tests that require pre-computed pipeline output (deselect with '-m not slow')",
+    "gpu: needs a CUDA GPU (ASTRA projection and FBP, torch.cuda); skipped automatically without one",
+    "gpufit: needs the native Gpufit library built by deps/gpufit/build_gpufit; skipped automatically without it",
+    "slow: takes more than a few seconds (deselect with '-m not slow')",
 ]

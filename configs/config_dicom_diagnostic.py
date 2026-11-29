@@ -14,8 +14,10 @@
 # (≤3mm for Cu/Zn, ≤5mm for Fe, ≤10mm for Ti) to stay within the
 # scanner's imaging capability at this kVp and dose.
 
-from lib.__init__ import *
-from lib.forward_model.scanner_template import create_parallel_scanner
+import os
+
+from debisim2 import SPECTRA_DIR
+from debisim2.forward_model.scanner_template import create_parallel_scanner
 
 # ---- Dataset ----------------------------------------------------------------
 bags_to_create = range(1, 2)
@@ -43,7 +45,7 @@ xray_source_specs = dict(
 
 # ---- 5x5 calibration phantom (deterministic, fast) --------------------------
 # Materials span the full Z/density range to stress-test windowing.
-# Organics/plastics use standard 20-voxel blocks; dense metals use thinner
+# Organics/plastics use standard 40 mm (20-voxel) blocks; dense metals use thinner
 # blocks to avoid photon starvation (solid Cu is opaque beyond ~3.5mm at 160kVp).
 phantom_materials = [
     'air',    'water',  'ethanol',      'polyethylene', 'polystyrene',  # low-Z
@@ -57,8 +59,8 @@ bag_creator_args = dict(
     phantom_mode=True,
     phantom_materials=phantom_materials,
     phantom_grid=(5, 5),
-    phantom_block_size=20,      # 20 voxels = 40mm at 2mm/voxel
-    phantom_gap=10,
+    phantom_block_size=40,      # mm (= 20 voxels at 2 mm/voxel)
+    phantom_gap=20,             # mm (= 10 voxels)
     material_list=phantom_materials,
     liquid_list=[],
     material_pdf=[1.0 / len(phantom_materials)] * len(phantom_materials),
@@ -88,6 +90,5 @@ params['decomposer_args']   = cdm_args
 params['recon_args']        = None
 params['images_to_save']    = ['gt', 'lac_1', 'lac_2', 'compton', 'pe', 'zeff']
 params['decomposer']        = decomp_method
-params['slicewise']         = False
 params['dicom_output']      = True
 params['compress_dicom']    = False   # set True or use --compress_dicom CLI flag

@@ -1,51 +1,56 @@
-# Third-Party Licenses
-
-This project includes the following third-party dependencies. Users are
-responsible for complying with each license when distributing or deploying
-this software.
-
-## Critical — GPL (viral copyleft)
-
-| Package | License | Implication |
-|---------|---------|-------------|
-| [ASTRA Toolbox](https://github.com/astra-toolbox/astra-toolbox) | GPL-3.0 | Distribution of binaries requires full source disclosure. Internal use only — do NOT ship in production images without replacing or obtaining a commercial license. |
-
-## Permissive — safe for commercial use
-
-| Package | License |
-|---------|---------|
-| PyTorch | BSD-3-Clause |
-| scikit-image | BSD-3-Clause |
-| scikit-learn | BSD-3-Clause |
-| SciPy | BSD-3-Clause |
-| NumPy | BSD-3-Clause |
-| trimesh | MIT |
-| pydicom | MIT |
-| astropy | BSD-3-Clause |
-| matplotlib | PSF (BSD-compatible) |
-| Gpufit | MIT |
-| tqdm | MIT/MPL-2.0 |
-| psutil | BSD-3-Clause |
-| PyYAML | MIT |
-| tabulate | MIT |
-
-## Infrastructure
-
-| Component | License | Notes |
-|-----------|---------|-------|
-| NVIDIA CUDA Toolkit | [NVIDIA EULA](https://docs.nvidia.com/cuda/eula/) | Free for commercial use |
-| NVIDIA Container Runtime | Apache-2.0 | |
-| Python | PSF License | |
-| Ubuntu (base image) | Various (mostly GPL/LGPL) | Standard OS, no linking concerns |
+# Licences
 
 ## DEBISim2
 
-Original DEBISim2 code by Ankit Manerikar et al. is marked "Public Domain"
-in source headers. Verify with the original author before commercial
-distribution.
+DEBISim2 is distributed under the GNU General Public License, version 3
+(`LICENSE`). Copyright (C) Robot Vision Lab, Purdue University, and the
+DEBATR Project.
 
-## Recommendation for production deployment
+The original sources carried "Public Domain" in their headers and README next
+to the GPL-3.0 `LICENSE` file of the same repository. This fork states GPL-3.0
+throughout: it is the licence of the `LICENSE` file, and the one required to
+distribute the software together with ASTRA.
 
-Replace ASTRA Toolbox with [TIGRE](https://github.com/CERN/TIGRE) (BSD-3)
-or a custom Vulkan compute pipeline before distributing Docker images or
-deploying to customer sites.
+## Dependencies
+
+Installed by `uv sync`; versions are pinned in `uv.lock`.
+
+| Package | Licence |
+|---------|---------|
+| [ASTRA Toolbox](https://github.com/astra-toolbox/astra-toolbox) | GPL-3.0 |
+| [Gpufit](https://github.com/MBasala/Gpufit) (fork with the DEBISim models) | MIT |
+| PyTorch | BSD-3-Clause |
+| NumPy | BSD-3-Clause |
+| SciPy | BSD-3-Clause |
+| scikit-image | BSD-3-Clause |
+| astropy | BSD-3-Clause |
+| psutil | BSD-3-Clause |
+| python-zstandard | BSD-3-Clause |
+| Pillow | MIT-CMU |
+| pydicom | MIT |
+| trimesh | MIT |
+| tabulate | MIT |
+| tqdm | MIT / MPL-2.0 |
+| torchvision (optional, `two-view` extra) | BSD-3-Clause |
+
+ASTRA is GPL-3.0 and DEBISim2 imports it, so binaries and Docker images that
+contain both are distributed under GPL-3.0 with this repository as the
+corresponding source. The CUDA runtime libraries that the PyTorch and ASTRA
+wheels install are covered by the
+[NVIDIA CUDA EULA](https://docs.nvidia.com/cuda/eula/).
+
+## Bundled data
+
+| Data | Origin |
+|------|--------|
+| `debisim2/data/mu/elements/` | Elemental mass attenuation curves computed with NIST XCOM (public domain, U.S. Government work) |
+| `debisim2/data/mu/compounds/`, `targets/` | Built from the elemental curves by `scripts/build_material_database.py`; compositions and densities from NIST, ICRU Report 44, NIST ESTAR and the CRC Handbook, as cited in that script |
+| `deps/xcom/` | NIST XCOM program and database (public domain); not used at run time |
+
+## Docker images
+
+| Component | Licence |
+|-----------|---------|
+| NVIDIA CUDA base image | [NVIDIA Deep Learning Container License](https://developer.nvidia.com/ngc/nvidia-deep-learning-container-license) |
+| Ubuntu | Various free software licences |
+| Python | PSF License |

@@ -1,0 +1,15 @@
+air	7.7013
+acetal	6.9981
+neoprene	12.6964
+polyethylene	5.4934
+polystyrene	5.7229
+pyrex	11.2948
+water	7.4698
+salt	15.2504
+bone	13.5760
+acrylic	6.5209
+teflon	8.4571
+pvc	14.0957
+polyester	6.6768
+nylon6	6.1719
+bakelite	6.2441

@@ -3,25 +3,20 @@ Tests for MonolithicArchive — RAM-aware streaming archive writer with
 parallel serialization, auto-selecting zstd/pigz/gzip.
 
 Verifies:
-  - FITS, NPZ, pickle data survive the archive round-trip
-  - Writer thread (and serializer thread pool) start and stop cleanly
-  - RAM pressure triggers flush without deadlock
-  - Partial archives are valid tar files
-  - Archive contains expected file entries
+  - FITS, NPZ, pickle and raw data survive the archive round-trip
+  - The writer thread stops on close, and close can be repeated
+  - An aggressive RAM limit flushes without deadlock or data loss
 """
 
 import io
-import os
-import sys
-import tarfile
 import pickle
+import tarfile
 
 import numpy as np
 import pytest
+from astropy.io import fits
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-
-from lib.misc.util import MonolithicArchive
+from debisim2.misc.util import MonolithicArchive
 
 
 # ---------------------------------------------------------------------------
@@ -29,35 +24,17 @@ from lib.misc.util import MonolithicArchive
 # which compressor was chosen (zstd / pigz / gzip).
 # ---------------------------------------------------------------------------
 
-def _open_archive(path):
-    """Return a tarfile open in read mode, handling zstd, gzip, or plain tar."""
+def _read_archive(path):
+    """Return ``{member name: bytes}`` for an archive of any format."""
     if path.endswith('.zst'):
         import zstandard
-        fh = open(path, 'rb')
-        dctx = zstandard.ZstdDecompressor()
-        stream = dctx.stream_reader(fh)
-        # Wrap in tarfile via a non-seekable file-like
-        return tarfile.open(fileobj=stream, mode='r|')
-    elif path.endswith('.gz'):
-        return tarfile.open(path, mode='r:gz')
-    else:
-        return tarfile.open(path, mode='r')
-
-
-def _read_member(path, arcname):
-    """Read a single named member's bytes from an archive of any format."""
-    with _open_archive(path) as tar:
-        for member in tar:
-            if member.name == arcname:
-                f = tar.extractfile(member)
-                return f.read()
-    raise KeyError(arcname)
-
-
-def _list_members(path):
-    """List all member names in an archive of any format."""
-    with _open_archive(path) as tar:
-        return [m.name for m in tar]
+        with open(path, 'rb') as fh:
+            stream = zstandard.ZstdDecompressor().stream_reader(fh)
+            with tarfile.open(fileobj=stream, mode='r|') as tar:
+                return {m.name: tar.extractfile(m).read() for m in tar}
+    mode = 'r:gz' if path.endswith('.gz') else 'r'
+    with tarfile.open(path, mode=mode) as tar:
+        return {m.name: tar.extractfile(m).read() for m in tar}
 
 
 # ---------------------------------------------------------------------------
@@ -65,13 +42,31 @@ def _list_members(path):
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
-def archive_path(tmp_path):
-    return str(tmp_path / 'test_output.tar.gz')
+def open_archive(tmp_path):
+    """Factory for MonolithicArchive instances; an archive whose test failed
+    before reaching ``close()`` is closed at teardown so that its writer
+    thread does not outlive the test."""
+    opened = []
+
+    def _open(**kwargs):
+        ar = MonolithicArchive(str(tmp_path / 'test_output.tar.gz'), **kwargs)
+        opened.append(ar)
+        return ar
+
+    yield _open
+    for ar in opened:
+        if ar._writer.is_alive():
+            ar.close()
 
 
 @pytest.fixture
-def small_volume():
-    return np.random.rand(8, 8, 4).astype(np.float32)
+def rng():
+    return np.random.default_rng(0)
+
+
+@pytest.fixture
+def small_volume(rng):
+    return rng.random((8, 8, 4), dtype=np.float32)
 
 
 # ===========================================================================
@@ -80,28 +75,21 @@ def small_volume():
 
 class TestArchiveLifecycle:
 
-    def test_creates_archive_file(self, archive_path, small_volume):
-        ar = MonolithicArchive(archive_path)
-        ar.add_fits('test.fits', small_volume)
+    def test_empty_archive_is_valid(self, open_archive):
+        ar = open_archive()
         ar.close()
-        # Writer may pick zstd / pigz / gzip — use the actual path
-        assert os.path.exists(ar.path)
-        assert os.path.getsize(ar.path) > 0
+        assert _read_archive(ar.path) == {}
 
-    def test_close_is_idempotent(self, archive_path):
-        ar = MonolithicArchive(archive_path)
+    def test_close_is_idempotent(self, open_archive):
+        """A second close neither raises nor damages the archive."""
+        ar = open_archive()
+        ar.add_raw('readme.txt', b'payload')
         ar.close()
-        # Second close should not raise
         ar.close()
+        assert _read_archive(ar.path) == {'readme.txt': b'payload'}
 
-    def test_empty_archive_is_valid(self, archive_path):
-        ar = MonolithicArchive(archive_path)
-        ar.close()
-        assert os.path.exists(ar.path)
-        assert _list_members(ar.path) == []
-
-    def test_writer_thread_terminates(self, archive_path):
-        ar = MonolithicArchive(archive_path)
+    def test_writer_thread_terminates(self, open_archive):
+        ar = open_archive()
         assert ar._writer.is_alive()
         ar.close()
         assert not ar._writer.is_alive()
@@ -113,45 +101,40 @@ class TestArchiveLifecycle:
 
 class TestFitsRoundTrip:
 
-    def test_fits_data_survives(self, archive_path, small_volume):
-        ar = MonolithicArchive(archive_path)
+    def test_fits_data_survives(self, open_archive, small_volume):
+        ar = open_archive()
         ar.add_fits('data/test.fits', small_volume)
         ar.close()
 
-        assert 'data/test.fits' in _list_members(ar.path)
-        from astropy.io import fits
-        raw = _read_member(ar.path, 'data/test.fits')
-        loaded = fits.open(io.BytesIO(raw))[0].data
+        members = _read_archive(ar.path)
+        assert list(members) == ['data/test.fits']
+        loaded = fits.getdata(io.BytesIO(members['data/test.fits']), ext=0)
         np.testing.assert_allclose(loaded, small_volume, rtol=1e-5)
 
-    def test_multiple_fits_files(self, archive_path):
-        ar = MonolithicArchive(archive_path)
+    def test_multiple_fits_files(self, open_archive, rng):
+        ar = open_archive()
         vols = {}
         for i in range(5):
-            v = np.random.rand(4, 4, 2).astype(np.float32)
+            v = rng.random((4, 4, 2), dtype=np.float32)
             name = f'images/recon_{i}.fits'
             ar.add_fits(name, v)
             vols[name] = v
         ar.close()
 
-        names = _list_members(ar.path)
-        assert len(names) == 5
-        from astropy.io import fits
+        members = _read_archive(ar.path)
+        assert sorted(members) == sorted(vols)
         for name, expected in vols.items():
-            raw = _read_member(ar.path, name)
-            loaded = fits.open(io.BytesIO(raw))[0].data
+            loaded = fits.getdata(io.BytesIO(members[name]), ext=0)
             np.testing.assert_allclose(loaded, expected, rtol=1e-5)
 
-    def test_compressed_fits(self, archive_path, small_volume):
+    def test_compressed_fits(self, open_archive, small_volume):
         """compress=True is honored (CompImageHDU instead of PrimaryHDU)."""
-        ar = MonolithicArchive(archive_path)
+        ar = open_archive()
         ar.add_fits('compressed.fits', small_volume, compress=True)
         ar.close()
 
-        from astropy.io import fits
-        raw = _read_member(ar.path, 'compressed.fits')
-        hdul = fits.open(io.BytesIO(raw))
-        loaded = hdul[1].data  # CompImageHDU is at index 1
+        raw = _read_archive(ar.path)['compressed.fits']
+        loaded = fits.getdata(io.BytesIO(raw), ext=1)  # CompImageHDU
         np.testing.assert_allclose(loaded, small_volume, rtol=1e-5)
 
 
@@ -161,17 +144,17 @@ class TestFitsRoundTrip:
 
 class TestNpzRoundTrip:
 
-    def test_npz_data_survives(self, archive_path):
-        arr1 = np.random.rand(10, 10).astype(np.float32)
+    def test_npz_data_survives(self, open_archive, rng):
+        arr1 = rng.random((10, 10), dtype=np.float32)
         arr2 = np.arange(20, dtype=np.int32)
 
-        ar = MonolithicArchive(archive_path)
+        ar = open_archive()
         ar.add_npz('projections/sino_c.npz', compton=arr1, pe=arr2)
         ar.close()
 
-        raw = _read_member(ar.path, 'projections/sino_c.npz')
+        raw = _read_archive(ar.path)['projections/sino_c.npz']
         data = np.load(io.BytesIO(raw))
-        np.testing.assert_allclose(data['compton'], arr1, rtol=1e-5)
+        np.testing.assert_array_equal(data['compton'], arr1)
         np.testing.assert_array_equal(data['pe'], arr2)
 
 
@@ -181,15 +164,13 @@ class TestNpzRoundTrip:
 
 class TestPickleRoundTrip:
 
-    def test_pickle_survives(self, archive_path):
+    def test_pickle_survives(self, open_archive):
         obj = {'label': 4, 'material': 'water', 'nested': [1, 2, 3]}
-        ar = MonolithicArchive(archive_path)
+        ar = open_archive()
         ar.add_pickle('metadata.pyc', obj)
         ar.close()
 
-        raw = _read_member(ar.path, 'metadata.pyc')
-        loaded = pickle.loads(raw)
-        assert loaded == obj
+        assert pickle.loads(_read_archive(ar.path)['metadata.pyc']) == obj
 
 
 # ===========================================================================
@@ -198,47 +179,41 @@ class TestPickleRoundTrip:
 
 class TestMixedTypes:
 
-    def test_all_types_in_one_archive(self, archive_path, small_volume):
-        ar = MonolithicArchive(archive_path)
+    def test_all_types_in_one_archive(self, open_archive, small_volume):
+        ar = open_archive()
         ar.add_fits('images/recon.fits', small_volume)
         ar.add_npz('projections/sino.npz', data=small_volume[:, :, 0])
         ar.add_pickle('meta.pyc', {'key': 'value'})
         ar.add_raw('readme.txt', b'DEBISim2 output archive')
         ar.close()
 
-        names = _list_members(ar.path)
-        assert len(names) == 4
-        assert 'images/recon.fits' in names
-        assert 'projections/sino.npz' in names
-        assert 'meta.pyc' in names
-        assert 'readme.txt' in names
+        members = _read_archive(ar.path)
+        assert sorted(members) == ['images/recon.fits', 'meta.pyc',
+                                   'projections/sino.npz', 'readme.txt']
+        assert members['readme.txt'] == b'DEBISim2 output archive'
 
 
 # ===========================================================================
-# Large data (RAM pressure simulation)
+# RAM pressure: a very low limit forces a flush on every add
 # ===========================================================================
 
 class TestRAMPressure:
 
-    def test_large_volume_survives(self, archive_path):
-        """A moderately large volume should make it through without error."""
-        vol = np.random.rand(64, 64, 32).astype(np.float32)
-        ar = MonolithicArchive(archive_path, ram_limit_fraction=0.0001)
-        # ram_limit very low → forces immediate flush on every add
+    def test_large_volume_survives(self, open_archive, rng):
+        vol = rng.random((64, 64, 32), dtype=np.float32)
+        ar = open_archive(ram_limit_fraction=0.0001)
         ar.add_fits('large.fits', vol)
         ar.close()
 
-        from astropy.io import fits
-        raw = _read_member(ar.path, 'large.fits')
-        loaded = fits.open(io.BytesIO(raw))[0].data
-        np.testing.assert_allclose(loaded, vol, rtol=1e-5)
+        raw = _read_archive(ar.path)['large.fits']
+        np.testing.assert_allclose(
+            fits.getdata(io.BytesIO(raw), ext=0), vol, rtol=1e-5)
 
-    def test_many_files_under_pressure(self, archive_path):
-        """Multiple adds with aggressive flush threshold."""
-        ar = MonolithicArchive(archive_path, ram_limit_fraction=0.0001)
-        for i in range(20):
-            v = np.random.rand(8, 8, 4).astype(np.float32)
-            ar.add_fits(f'vol_{i:03d}.fits', v)
+    def test_many_files_under_pressure(self, open_archive, rng):
+        ar = open_archive(ram_limit_fraction=0.0001)
+        names = [f'vol_{i:03d}.fits' for i in range(20)]
+        for name in names:
+            ar.add_fits(name, rng.random((8, 8, 4), dtype=np.float32))
         ar.close()
 
-        assert len(_list_members(ar.path)) == 20
+        assert sorted(_read_archive(ar.path)) == names

@@ -15,15 +15,20 @@
 # Output: results/<sim_dir>/simulation_XXX/images/dicom.zip
 #
 # Usage:
-#   python run_dataset_generator.py \
+#   debisim2 \
 #       --config configs/config_runpod_threat_demo.py \
 #       --sim_dir results/threat_demo/ \
 #       --num_bags 1 \
 #       --compress_dicom
 
-from lib.__init__ import *
-from lib.forward_model.scanner_template import create_parallel_scanner
-from lib.misc.stl_loader import discover_pool
+import os
+
+from debisim2 import (SPECTRA_DIR, STL_BAGS_DIR, STL_FIREARMS_DIR,
+                      STL_SHARP_DIR, STL_EXPLOSIVES_DIR,
+                      STL_OTHER_THREATS_DIR, STL_FILLERS_DIR,
+                      STL_LIQUID_CONTAINERS_DIR)
+from debisim2.forward_model.scanner_template import create_parallel_scanner
+from debisim2.misc.stl_loader import discover_pool
 
 # ---- Dataset ----------------------------------------------------------------
 bags_to_create = range(1, 2)
@@ -111,7 +116,6 @@ stl_pool_config = dict(
         liquid_materials=lqd_list,
         liquid_material_pdf=liquid_pdf,
     ),
-    mm_per_voxel=1.0,                   # matches scanner pixel_size_mm
     mesh_units='m',                      # STL files are in meters
 )
 
@@ -152,6 +156,5 @@ params['decomposer_args']   = cdm_args
 params['recon_args']        = None
 params['images_to_save']    = ['gt', 'lac_1', 'lac_2', 'compton', 'pe', 'zeff']
 params['decomposer']        = decomp_method
-params['slicewise']         = False
 params['dicom_output']      = True       # generate DICOM CT + RT-Struct
 params['compress_dicom']    = True       # compress to dicom.zip

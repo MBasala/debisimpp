@@ -15,21 +15,15 @@ Output:
     - JSON file in benchmarks/results/ for tracking over time
 """
 
-import warnings
-warnings.filterwarnings('ignore')
-
 import os
-import sys
 import json
 import time
 import argparse
 import importlib.util as config_loader
 from datetime import datetime
 
-# Ensure project root is on path and is the working directory
+# Relative --config / --sim_dir paths are resolved from the project root
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if PROJECT_ROOT not in sys.path:
-    sys.path.insert(0, PROJECT_ROOT)
 os.chdir(PROJECT_ROOT)
 
 
@@ -80,7 +74,7 @@ def run_benchmark(config_path, sim_dir):
     """Run the full pipeline once, timing each stage."""
 
     # ------------------------------------------------------------------
-    # Load config (same pattern as run_dataset_generator.py)
+    # Load config (same pattern as debisim2/__main__.py)
     # ------------------------------------------------------------------
     spec = config_loader.spec_from_file_location("config.params", config_path)
     config = config_loader.module_from_spec(spec)
@@ -92,17 +86,14 @@ def run_benchmark(config_path, sim_dir):
     params['num_bags'] = range(1, 2)
 
     import torch
-    if torch.cuda.is_available():
-        torch.cuda.init()
-        torch.set_default_tensor_type(torch.cuda.FloatTensor)
 
-    from src.debisim_pipeline import DEBISimPipeline
+    from debisim2.pipeline import DEBISimPipeline
 
     scanner = params['scanner']
     xray_src_mdl = params['xray_src_mdl']
     bag_creator_args = params['bag_creator_args']
     fwd_mdl_args = params.get('fwd_mdl_args', dict(
-        add_poisson_noise=True, add_system_noise=True, system_gain=0.025))
+        add_poisson_noise=True, add_system_noise=True))
     decomposer = params.get('decomposer', 'cdm')
     decomposer_args = params.get('decomposer_args', None)
     basis_fn = params.get('basis_fn', None)
@@ -110,7 +101,6 @@ def run_benchmark(config_path, sim_dir):
     recon_args = params.get('recon_args', None)
     images_to_save = params.get('images_to_save',
                                 ['lac_1', 'pe', 'c', 'gt'])
-    slicewise = params.get('slicewise', False)
     compress_data = params.get('compress_data', False)
     dicom_output = params.get('dicom_output', False)
 
@@ -149,7 +139,6 @@ def run_benchmark(config_path, sim_dir):
     simulator.create_random_simulation_instance(
         bag_creator_args,
         save_images=images_to_save,
-        slicewise=slicewise,
     )
 
     _sync_gpu()

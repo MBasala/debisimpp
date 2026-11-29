@@ -1,268 +1,115 @@
 """
-Unit tests for the CDM dual-energy decomposer.
-
-Tests the initialization, auto-estimation, basis functions,
-and Z_eff computation independently of the full pipeline.
+Unit tests for the CDM dual-energy decomposer: the initial-value estimator,
+the Compton / photoelectric basis functions, Z_eff, and the inversion of the
+energy-integrating detector model.
 """
 
 import os
-import sys
+
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+from debisim2 import SPECTRA_DIR
+from debisim2.decomposer.cdm_decomposer import CDMDecomposer, estimate_init_val
+from debisim2.misc.ctlib import (effective_atomic_number, klein_nishina,
+                                 photoelectric)
 
 
-# ===========================================================================
-# 1. Initialization
-# ===========================================================================
+class TestInitValEstimate:
+    """estimate_init_val returns [PE, Compton] = [20 %, 80 %] of the mean
+    positive sinogram value, floored at [0.01, 0.05]."""
 
-class TestDecomposerInit:
-    """Verify init_val and parameter setup."""
+    @pytest.mark.parametrize("scale", [0.1, 0.5, 1.0])
+    def test_splits_mean_of_positive_values(self, scale):
+        sino_h = np.full((10, 20), 0.8 * scale)
+        sino_l = np.full((10, 20), 1.2 * scale)
+        # Air rays (<= 0.01) must not dilute the mean.
+        sino_h[:3] = 0.0
+        sino_l[:, :5] = 0.005
 
-    def test_default_init_val_nonzero(self):
-        """Constructor default init_val should be [0.1, 0.1], not [0, 0]."""
-        from lib.decomposer.cdm_decomposer import CDMDecomposer
-        # CDMDecomposer requires spectrum files — mock the parent init
-        from unittest.mock import patch, MagicMock
-        with patch.object(CDMDecomposer, '__init__', lambda self, *a, **kw: None):
-            d = CDMDecomposer.__new__(CDMDecomposer)
-            d.init_val = np.array([0.1, 0.1])
-            assert not np.allclose(d.init_val, 0), \
-                "Default init_val should not be zero"
+        init_val = estimate_init_val(sino_h, sino_l)
 
-    def test_zero_init_val_triggers_auto_estimate(self):
-        """If init_val is (0, 0), auto-estimation should replace it."""
-        # Simulate the auto-estimation logic from decompose_dect_sinograms
-        init_val = np.array([0.0, 0.0])
-        sino_h = np.random.uniform(0.05, 0.5, size=(10, 20))
-        sino_l = np.random.uniform(0.05, 0.5, size=(10, 20))
+        assert init_val.dtype == np.float32
+        np.testing.assert_allclose(
+            init_val, [0.2 * scale, 0.8 * scale], rtol=1e-6)
 
-        if np.allclose(init_val, 0, atol=1e-6):
-            pos_h = sino_h[sino_h > 0.01]
-            pos_l = sino_l[sino_l > 0.01]
-            mean_sino = (np.mean(pos_h) + np.mean(pos_l)) / 2
-            init_val = np.array([
-                max(mean_sino * 0.3, 0.01),
-                max(mean_sino * 0.7, 0.01),
-            ])
+    def test_empty_sinograms_use_fallback_mean(self):
+        """Without any positive value the mean defaults to 0.5."""
+        zeros = np.zeros((10, 20))
+        np.testing.assert_allclose(
+            estimate_init_val(zeros, zeros), [0.1, 0.4], rtol=1e-6)
 
-        assert init_val[0] > 0, "Auto PE init should be > 0"
-        assert init_val[1] > 0, "Auto Compton init should be > 0"
-        assert init_val[1] > init_val[0], \
-            "Compton init should be larger than PE init"
+    def test_weak_sinograms_are_floored(self):
+        weak = np.full((10, 20), 0.02)
+        np.testing.assert_allclose(
+            estimate_init_val(weak, weak), [0.01, 0.05], rtol=1e-6)
 
-    def test_no_configs_have_zero_init_val(self):
-        """All config files should have init_val=(0.1, 0.1), not (0, 0)."""
-        import glob
-        configs = glob.glob(os.path.join(
-            os.path.dirname(__file__), '..', 'configs', '*.py'))
-        for cfg in configs:
-            with open(cfg, encoding='utf-8') as f:
-                content = f.read()
-            if 'init_val' in content:
-                assert 'init_val=(0, 0)' not in content, \
-                    f"{os.path.basename(cfg)} still has init_val=(0, 0)"
-
-
-# ===========================================================================
-# 2. Basis Functions
-# ===========================================================================
 
 class TestBasisFunctions:
-    """Verify Klein-Nishina and Photoelectric basis functions."""
+    """Klein-Nishina and photoelectric basis functions."""
 
     def test_klein_nishina_decreases_with_energy(self):
-        """KN cross-section decreases with increasing energy."""
-        from lib.misc.ctlib import klein_nishina
-        kn_values = [klein_nishina(e) for e in [20, 40, 60, 80, 100, 120]]
-        for i in range(len(kn_values) - 1):
-            assert kn_values[i] > kn_values[i + 1], \
-                f"KN should decrease: KN({20+i*20})={kn_values[i]:.4f} " \
-                f"> KN({40+i*20})={kn_values[i+1]:.4f}"
+        kn = klein_nishina(np.array([20.0, 40, 60, 80, 100, 120]))
+        assert np.all(np.diff(kn) < 0)
 
-    def test_photoelectric_decreases_with_energy(self):
-        """PE cross-section = e^(-3) decreases with energy."""
-        from lib.misc.ctlib import photoelectric
-        pe_values = [photoelectric(e) for e in [20, 40, 60, 80, 100]]
-        for i in range(len(pe_values) - 1):
-            assert pe_values[i] > pe_values[i + 1]
+    def test_klein_nishina_low_energy_limit(self):
+        """The un-normalised KN function tends to 4/3 at low energy; to first
+        order in alpha = E / 511 keV it is 4/3 * (1 - 2 * alpha)."""
+        kev = np.array([1.0, 2.0, 5.0, 10.0])
+        alpha = kev / 511.0
+        np.testing.assert_allclose(
+            klein_nishina(kev), 4.0 / 3.0 * (1.0 - 2.0 * alpha), rtol=6e-3)
 
-    def test_photoelectric_normalized_at_60kev(self):
-        """PE basis should be (60/e)^3, normalized so PE(60) = 1.0."""
-        from lib.misc.ctlib import photoelectric
-        # PE(60) should be exactly 1.0
-        np.testing.assert_allclose(photoelectric(60), 1.0, rtol=1e-10)
-        # PE(30) = (60/30)^3 = 8.0
-        np.testing.assert_allclose(photoelectric(30), 8.0, rtol=1e-10)
-        # PE(120) = (60/120)^3 = 0.125
-        np.testing.assert_allclose(photoelectric(120), 0.125, rtol=1e-10)
+    def test_photoelectric_is_inverse_cube_normalized_at_60kev(self):
+        """PE basis is (60/E)^3."""
+        np.testing.assert_allclose(
+            photoelectric(np.array([30.0, 60.0, 120.0])),
+            [8.0, 1.0, 0.125], rtol=1e-10)
 
-    def test_klein_nishina_at_low_energy_approaches_classical(self):
-        """At low energy (e << 511 keV), KN approaches Thomson scattering ≈ 1."""
-        from lib.misc.ctlib import klein_nishina
-        kn_10 = klein_nishina(10)
-        # Thomson limit is ~0.998 at 10 keV (a = 10/511 ≈ 0.02)
-        # At 10 keV (a=0.02), full KN formula gives ~1.28 due to
-        # forward scattering enhancement above the classical Thomson limit
-        assert 0.9 < kn_10 < 1.5, \
-            f"KN at 10 keV should be near classical limit, got {kn_10:.4f}"
-
-
-# ===========================================================================
-# 3. Z_eff Computation
-# ===========================================================================
 
 class TestZeffComputation:
-    """Verify effective_atomic_number formula."""
-
-    def test_zeff_formula_scalar(self):
-        """Z_eff = Kp * (PE/Compton)^(1/n) for scalar inputs."""
-        from lib.misc.ctlib import effective_atomic_number
-        E_ref = 60.0
-        n = 3.5
-        Kp = (1.0 / 2.501) * E_ref ** (3.0 / n)
-
-        pe = 100.0
-        compton = 10.0
-        z = effective_atomic_number(pe, compton)
-        expected = Kp * (pe / compton) ** (1 / n)
-        np.testing.assert_allclose(z, expected, rtol=1e-6)
+    """effective_atomic_number as a function of the PE / Compton ratio."""
 
     def test_zeff_increases_with_pe_compton_ratio(self):
-        """Higher PE/Compton ratio → higher Z_eff."""
-        from lib.misc.ctlib import effective_atomic_number
-        z_low = effective_atomic_number(10.0, 10.0)   # ratio = 1
-        z_high = effective_atomic_number(100.0, 10.0)  # ratio = 10
+        z_low = effective_atomic_number(10.0, 10.0)
+        z_high = effective_atomic_number(100.0, 10.0)
         assert z_high > z_low
 
     def test_zeff_zero_compton_returns_zero(self):
-        """If Compton is zero, Z_eff should be 0 (not inf/nan)."""
-        from lib.misc.ctlib import effective_atomic_number
-        pe = np.array([1.0, 2.0])
-        compton = np.array([0.0, 0.0])
-        z = effective_atomic_number(pe, compton)
-        assert np.all(z == 0), f"Zero Compton should give Z_eff=0, got {z}"
-
-    def test_kp_unified_across_codebase(self):
-        """Kp in ctlib.py and de_decomposer.py should match."""
-        from lib.misc.ctlib import effective_atomic_number
-        # Extract Kp from ctlib by computing a known ratio
-        z = effective_atomic_number(1.0, 1.0)
-        # Z = Kp * (1/1)^(1/3.5) = Kp
-        Kp_ctlib = z
-
-        # de_decomposer should use the same Kp
-        # Both use: Kp = (1/2.501) * 60^(3/3.5)
-        E_ref = 60.0
-        n = 3.5
-        Kp_expected = (1.0 / 2.501) * E_ref ** (3.0 / n)
-
-        np.testing.assert_allclose(Kp_ctlib, Kp_expected, rtol=1e-4,
-                                   err_msg="Kp should be unified across codebase")
-
-    def test_zeff_water_from_known_pe_compton(self):
-        """For water-like PE/Compton ratio, Z_eff should be ~7-8."""
-        from lib.misc.ctlib import effective_atomic_number
-        # With normalized PE basis, Kp = (1/2.501) * 60^(3/3.5)
-        E_ref = 60.0
-        n = 3.5
-        Kp = (1.0 / 2.501) * E_ref ** (3.0 / n)
-        target_z = 7.4
-        # Working backwards: PE/C = (Z/Kp)^n
-        ratio = (target_z / Kp) ** n
-        z = effective_atomic_number(ratio, 1.0)
-        np.testing.assert_allclose(z, target_z, rtol=0.01,
-                                   err_msg="Z_eff for water-like ratio should be ~7.4")
+        """Zero Compton gives Z_eff = 0, not inf / nan."""
+        z = effective_atomic_number(np.array([1.0, 2.0]),
+                                    np.array([0.0, 0.0]))
+        np.testing.assert_array_equal(z, [0.0, 0.0])
 
 
-# ===========================================================================
-# 4. Auto-Estimation Logic
-# ===========================================================================
+@pytest.mark.gpu
+@pytest.mark.gpufit
+class TestEnergyIntegratingRoundTrip:
+    """The decomposer must invert what the forward model measures: an
+    energy-integrating detector weights every keV bin by S(E)*E."""
 
-class TestAutoEstimation:
-    """Test the sinogram-based auto-estimation of initial values."""
+    def test_two_basis_material_is_recovered(self):
+        spec_h = os.path.join(SPECTRA_DIR, 'airport_spectrum_160kV.txt')
+        spec_l = os.path.join(SPECTRA_DIR, 'airport_spectrum_80kV.txt')
 
-    def test_auto_estimate_from_realistic_sinogram(self):
-        """Auto-estimation should produce values in [0.01, 1.0] range
-        for typical sinogram values."""
-        sino_h = np.random.uniform(0.05, 0.3, size=(64, 360))
-        sino_l = np.random.uniform(0.08, 0.4, size=(64, 360))
+        def measured(spec_file, a_c, a_p):
+            kev, photons = np.loadtxt(spec_file).T
+            weights = photons * kev
+            transmission = np.exp(-(a_c * klein_nishina(kev)
+                                    + a_p * photoelectric(kev)))
+            return -np.log(np.sum(weights * transmission) / np.sum(weights))
 
-        pos_h = sino_h[sino_h > 0.01]
-        pos_l = sino_l[sino_l > 0.01]
-        mean_sino = (np.mean(pos_h) + np.mean(pos_l)) / 2
+        a_c = np.array([0.5, 2.0, 4.0])
+        a_p = np.array([0.1, 0.5, 1.5])
+        sino_h = np.array([measured(spec_h, c, p) for c, p in zip(a_c, a_p)])
+        sino_l = np.array([measured(spec_l, c, p) for c, p in zip(a_c, a_p)])
 
-        init_pe = max(mean_sino * 0.3, 0.01)
-        init_c = max(mean_sino * 0.7, 0.01)
+        decomposer = CDMDecomposer(spec_h, spec_l,
+                                   photon_count_low=1e7,
+                                   photon_count_high=1e7,
+                                   nangs=1, nbins=3, projector='cpu')
+        got_p, got_c = decomposer.decompose_dect_sinograms(
+            sino_h, sino_l, solver='vec')
 
-        assert 0.01 < init_pe < 1.0, f"PE init {init_pe} out of range"
-        assert 0.01 < init_c < 1.0, f"Compton init {init_c} out of range"
-        assert init_c > init_pe, "Compton should dominate at diagnostic energies"
-
-    def test_auto_estimate_handles_empty_sinogram(self):
-        """Auto-estimation should use fallback for zero/empty sinograms."""
-        sino_h = np.zeros((10, 20))
-        sino_l = np.zeros((10, 20))
-
-        pos_h = sino_h[sino_h > 0.01]
-        pos_l = sino_l[sino_l > 0.01]
-        mean_h = np.mean(pos_h) if pos_h.size else 0.1
-        mean_l = np.mean(pos_l) if pos_l.size else 0.1
-        mean_sino = (mean_h + mean_l) / 2
-
-        init_pe = max(mean_sino * 0.3, 0.01)
-        init_c = max(mean_sino * 0.7, 0.01)
-
-        assert init_pe >= 0.01, "Should use fallback for empty sinogram"
-        assert init_c >= 0.01, "Should use fallback for empty sinogram"
-
-    def test_auto_estimate_scales_with_sinogram_magnitude(self):
-        """Larger sinogram values should give larger initial values."""
-        for scale in [0.1, 0.5, 1.0]:
-            sino = np.full((10, 20), scale)
-            pos = sino[sino > 0.01]
-            mean_sino = np.mean(pos) if pos.size else 0.1
-            init_c = max(mean_sino * 0.7, 0.01)
-            assert init_c > 0.01 * scale, \
-                f"Init should scale with sinogram magnitude (scale={scale})"
-
-
-# ===========================================================================
-# 5. Max Iterations
-# ===========================================================================
-
-class TestConvergenceParams:
-    """Verify convergence parameters are reasonable."""
-
-    def test_max_iterations_sufficient(self):
-        """GFmaxIter should be >= 50 for reliable convergence."""
-        # Read the source to verify
-        import inspect
-        from lib.decomposer.cdm_decomposer import CDMDecomposer
-        source = inspect.getsource(CDMDecomposer.decompose_dect_sinograms)
-        # Find GFmaxIter assignment
-        for line in source.split('\n'):
-            if 'GFmaxIter' in line and '=' in line:
-                # Extract the value
-                val = line.split('=')[1].strip()
-                if val.isdigit():
-                    assert int(val) >= 50, \
-                        f"GFmaxIter={val}, should be >= 50"
-                break
-
-    def test_tolerance_reasonable(self):
-        """GFtol should be between 1e-6 and 1e-2."""
-        import inspect
-        from lib.decomposer.cdm_decomposer import CDMDecomposer
-        source = inspect.getsource(CDMDecomposer.decompose_dect_sinograms)
-        for line in source.split('\n'):
-            if 'GFtol' in line and '=' in line and 'GFmaxIter' not in line:
-                val_str = line.split('=')[1].strip()
-                try:
-                    val = float(val_str)
-                    assert 1e-6 <= val <= 1e-2, \
-                        f"GFtol={val}, should be in [1e-6, 1e-2]"
-                except ValueError:
-                    pass
-                break
+        np.testing.assert_allclose(got_c, a_c, rtol=1e-3)
+        np.testing.assert_allclose(got_p, a_p, rtol=1e-3)

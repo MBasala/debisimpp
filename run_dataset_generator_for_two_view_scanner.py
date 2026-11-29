@@ -7,26 +7,25 @@ __author__    = "Ankit Manerikar"
 __copyright__ = "Copyright (C) 2021, Robot Vision Lab"
 __date__      = "12th May, 2023"
 __credits__   = ["Ankit Manerikar", "Fangda Li"]
-__license__   = "Public Domain"
+__license__ = "GPL-3.0-only"
 __version__   = "2.1.0"
 __maintainer__= ["Ankit Manerikar", "Fangda Li"]
 __email__     = ["amanerik@purdue.edu", "li1208@purdue.edu"]
 __status__    = "Prototype"
 # -----------------------------------------------------------------------------
 
-import warnings
-warnings.filterwarnings('ignore')
 import argparse
 import importlib.util as config_loader
+import os
 
-import warnings
-
-warnings.filterwarnings('ignore')
-
-from src.debisim_pipeline import *
-from lib.decomposer.cdm_decomposer import *
-from lib.misc.benchmark import *
+import numpy as np
+import torch
 import torchvision.transforms as tvt
+
+from debisim2 import CONFIG_DIR, RESULTS_DIR
+from debisim2.misc.benchmark import Benchmark
+from debisim2.misc.util import save_fits_data
+from debisim2.pipeline import DEBISimPipeline
 
 img_suffixes = dict(
     cdm=['c', 'pe', 'z'],
@@ -50,14 +49,14 @@ parser = argparse.ArgumentParser(
 
 parser.add_argument('--config',
                     default=os.path.join(CONFIG_DIR,
-                                         'config_default_two_view_conebeam_dect.py'),
+                                         'config_default_two_view_parallelbeam_dect.py'),
                     help='config file location',
                     dest='config'
                     )
 
 parser.add_argument('--sim_dir',
                     default=os.path.join(RESULTS_DIR,
-                                         'example_default_two_view_conebeam_dect/'),
+                                         'example_default_two_view_parallelbeam_dect/'),
                     help='simulation directory for saving output'
                     )
 
@@ -80,7 +79,6 @@ def run_two_view_xray_dataset_generator(num_bags,
                                         basis_fn=None,
                                         decomposer_args=None,
                                         images_to_save=None,
-                                        slicewise=True,
                                         compress_data=False,
                                         fwd_mdl_args=None,
                                         rotate_bag=False
@@ -103,7 +101,7 @@ def run_two_view_xray_dataset_generator(num_bags,
                                               keV values in the first column
                                               and normalized photon distribution
                                               in the 2nd column. See
-                                              /include/spectra/ for reference.
+                                              debisim2/data/spectra/ for reference.
                                 - 'dosage' - dosage count for each of the sources
     :param bag_creator_args:    The baggage creation arguments - this dictionary
                                 contains the input arguments to the method
@@ -116,8 +114,6 @@ def run_two_view_xray_dataset_generator(num_bags,
     :param basis_fn:            Energy basis functions for DECT processing
     :param images_to_save:      ground truth images to be saved:
                                 {gt | lac_1 | lac_2 | compton | pe | zeff}
-    :param slicewise:           whether to produce H x W X D 3D volumetric bag
-                                or H x W 2D baggage cross-sections in D batches
     :param compress_data:       whether to compress saved FITS data
     :param fws_model_args       arguments for X-ray forward model
 
@@ -132,7 +128,6 @@ def run_two_view_xray_dataset_generator(num_bags,
         fwd_mdl_args = dict(
             add_poisson_noise=True,
             add_system_noise=True,
-            system_gain=0.0025
         )
 
     # Organize processing with Benchmark
@@ -177,8 +172,7 @@ def run_two_view_xray_dataset_generator(num_bags,
 
         simulator.logger.info('\n'+"-" * 50+"BAG_GENERATOR"+"-" * 50+'\n')
         simulator.create_random_simulation_instance(bag_creator_args,
-                                                    save_images=images_to_save,
-                                                    slicewise=slicewise)
+                                                    save_images=images_to_save)
 
         # TODO random_rotation of bag
         table_height = 448

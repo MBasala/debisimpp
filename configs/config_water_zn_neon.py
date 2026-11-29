@@ -1,11 +1,13 @@
 # Three-material test: water, zinc, neoprene.
 #
 # Spans low-Z (water, Z=7.4), mid-Z (neoprene, Z=12.4), high-Z (Zn, Z=30).
-# Large cylinders (30 voxels = 60mm) for clean interior sampling.
+# Large cylinders (60 mm = 30 voxels at 2 mm/voxel) for clean interior sampling.
 # No streak artifacts from neighboring dense objects.
 
-from lib.__init__ import *
-from lib.forward_model.scanner_template import create_parallel_scanner
+import os
+
+from debisim2 import SPECTRA_DIR
+from debisim2.forward_model.scanner_template import create_parallel_scanner
 
 # ---- Dataset ----------------------------------------------------------------
 bags_to_create = range(1, 2)
@@ -35,8 +37,8 @@ bag_creator_args = dict(
     phantom_mode=True,
     phantom_materials=phantom_materials,
     phantom_grid=(1, 3),
-    phantom_block_size=30,
-    phantom_gap=20,
+    phantom_block_size=60,      # mm (= 30 voxels at 2 mm/voxel)
+    phantom_gap=40,             # mm (= 20 voxels)
     material_list=phantom_materials,
     liquid_list=[],
     material_pdf=[1.0 / len(phantom_materials)] * len(phantom_materials),
@@ -66,6 +68,5 @@ params['decomposer_args']   = cdm_args
 params['recon_args']        = None
 params['images_to_save']    = ['gt', 'lac_1', 'lac_2', 'compton', 'pe', 'zeff']
 params['decomposer']        = decomp_method
-params['slicewise']         = False
 params['dicom_output']      = True
 params['compress_dicom']    = False
